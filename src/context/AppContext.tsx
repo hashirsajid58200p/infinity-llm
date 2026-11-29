@@ -14,10 +14,12 @@ import {
   deleteDocumentRecord,
   deleteMemoryRecord,
   DocumentRecord,
+  type DocumentSourceType,
   getSetting,
   initDatabase,
   listConversations,
   listCustomModels,
+  listDocumentChunks,
   listMemories,
   listWorkspaceChunks,
   listWorkspaceDocuments,
@@ -25,8 +27,10 @@ import {
   saveCustomModel,
   saveIndexedDocument,
   setSetting,
+  toggleDocumentPinned,
   updateConversationTitle,
   updateWorkspaceSettings as dbUpdateWorkspaceSettings,
+  type WorkspaceSettingsPatch,
   updateWorkspaceSystemPrompt,
   WorkspaceRecord,
 } from '@/db/database';
@@ -49,7 +53,12 @@ import {
   pauseModelDownload,
   resumeModelDownload,
 } from '@/services/modelManager';
-import { pickAndParseLocalDocument } from '@/services/rag/documentParser';
+import {
+  fetchAndParseWebUrl,
+  type ParsedLocalDocument,
+  parseRawNoteDocument,
+  pickAndParseLocalDocument,
+} from '@/services/rag/documentParser';
 import { embeddingService } from '@/services/rag/embeddingService';
 import { splitTextIntoChunks } from '@/services/rag/textSplitter';
 import {
@@ -57,6 +66,7 @@ import {
   type RagCitation,
   retrieveTopChunks,
   serializeEmbedding,
+  type StoredChunkRow,
 } from '@/services/rag/vectorSearch';
 
 export interface DownloadState {
@@ -109,9 +119,14 @@ interface AppContextValue {
     id: string,
     systemPrompt: string,
     temperature: number,
-    ragTopK: number
+    ragTopK: number,
+    extra?: WorkspaceSettingsPatch
   ) => Promise<void>;
   attachDocumentToWorkspace: () => Promise<DocumentRecord | null>;
+  attachWebUrlToWorkspace: (url: string) => Promise<DocumentRecord>;
+  attachNoteToWorkspace: (title: string, content: string) => Promise<DocumentRecord>;
+  toggleDocumentPin: (documentId: string, pinned: boolean) => Promise<void>;
+  getDocumentChunks: (documentId: string) => Promise<StoredChunkRow[]>;
   removeDocumentFromWorkspace: (documentId: string) => Promise<void>;
   addMemory: (content: string, scope?: MemoryScope) => Promise<MemoryItem>;
   deleteMemory: (memoryId: string) => Promise<void>;
@@ -128,6 +143,7 @@ interface AppContextValue {
   retrieveRagForQuery: (query: string) => Promise<{
     systemContext: string;
     citations: RagCitation[];
+    queryModeNoMatch: boolean;
   }>;
 }
 
@@ -515,10 +531,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateWorkspaceSettings = useCallback(
-    async (id: string, systemPrompt: string, temperature: number, ragTopK: number) => {
+    async (
+      id: string,
+      systemPrompt: string,
+      temperature: number,
+      ragTopK: number,
+      extra?: WorkspaceSettingsPatch
+    ) => {
       const clampedTemp = Math.min(1.5, Math.max(0, Number(temperature.toFixed(2))));
       const clampedTopK = Math.min(8, Math.max(1, Math.round(ragTopK)));
-      await dbUpdateWorkspaceSettings(id, systemPrompt, clampedTemp, clampedTopK);
+      const clampedThreshold =
+        extra?.similarityThreshold !== undefined
+          ? Math.min(0.8, Math.max(0.05, Number(extra.similarityThreshold.toFixed(2))))
+          : undefined;
+      const clampedWindow =
+        extra?.historyWindow !== undefined
+          ? Math.min(24, Math.max(4, Math.round(extra.historyWindow)))
+          : undefined;
+
+      await dbUpdateWorkspaceSettings(id, systemPrompt, clampedTemp, clampedTopK, extra);
       setWorkspaces((prev) =>
         prev.map((w) =>
           w.id === id
@@ -527,6 +558,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 system_prompt: systemPrompt,
                 temperature: clampedTemp,
                 rag_top_k: clampedTopK,
+                chat_mode: extra?.chatMode ?? w.chat_mode ?? 'chat',
+                similarity_threshold: clampedThreshold ?? w.similarity_threshold ?? 0.15,
+                history_window: clampedWindow ?? w.history_window ?? 12,
               }
             : w
         )
@@ -535,54 +569,88 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const indexParsedDocument = useCallback(
+    async (parsed: ParsedLocalDocument, sourceType: DocumentSourceType): Promise<DocumentRecord> => {
+      setIsIndexingDocument(true);
+      try {
+        const chunks = splitTextIntoChunks(parsed.text, {
+          chunkSize: 700,
+          chunkOverlap: 100,
+          sourceName: parsed.filename,
+        });
+
+        const embedderUri = downloadedModels.get(EMBEDDER_MODEL_ID)?.uri ?? null;
+        let usedDense = false;
+        const indexedChunks: { chunkIndex: number; content: string; embeddingJson: string | null }[] =
+          [];
+
+        for (const ch of chunks) {
+          let vec: number[] | null = null;
+          if (embedderUri) {
+            try {
+              vec = await embeddingService.embedText(ch.rawText, embedderUri);
+              if (vec && vec.length > 0) usedDense = true;
+            } catch {
+              vec = null;
+            }
+          }
+          indexedChunks.push({
+            chunkIndex: ch.index,
+            content: ch.content,
+            embeddingJson: serializeEmbedding(vec),
+          });
+        }
+
+        const saved = await saveIndexedDocument(
+          activeWorkspaceId,
+          parsed.filename,
+          parsed.mimeType,
+          parsed.sizeBytes,
+          usedDense ? 'dense' : 'lexical',
+          indexedChunks,
+          sourceType
+        );
+        setDocuments((prev) => [saved, ...prev]);
+        return saved;
+      } finally {
+        setIsIndexingDocument(false);
+      }
+    },
+    [activeWorkspaceId, downloadedModels]
+  );
+
   const attachDocumentToWorkspace = useCallback(async () => {
     const parsed = await pickAndParseLocalDocument();
     if (!parsed) return null;
+    return indexParsedDocument(parsed, 'file');
+  }, [indexParsedDocument]);
 
-    setIsIndexingDocument(true);
-    try {
-      const chunks = splitTextIntoChunks(parsed.text, {
-        chunkSize: 700,
-        chunkOverlap: 100,
-        sourceName: parsed.filename,
-      });
+  const attachWebUrlToWorkspace = useCallback(
+    async (url: string) => {
+      const parsed = await fetchAndParseWebUrl(url);
+      return indexParsedDocument(parsed, 'url');
+    },
+    [indexParsedDocument]
+  );
 
-      const embedderUri = downloadedModels.get(EMBEDDER_MODEL_ID)?.uri ?? null;
-      let usedDense = false;
-      const indexedChunks: { chunkIndex: number; content: string; embeddingJson: string | null }[] =
-        [];
+  const attachNoteToWorkspace = useCallback(
+    async (title: string, content: string) => {
+      const parsed = parseRawNoteDocument(title, content);
+      return indexParsedDocument(parsed, 'note');
+    },
+    [indexParsedDocument]
+  );
 
-      for (const ch of chunks) {
-        let vec: number[] | null = null;
-        if (embedderUri) {
-          try {
-            vec = await embeddingService.embedText(ch.rawText, embedderUri);
-            if (vec && vec.length > 0) usedDense = true;
-          } catch {
-            vec = null;
-          }
-        }
-        indexedChunks.push({
-          chunkIndex: ch.index,
-          content: ch.content,
-          embeddingJson: serializeEmbedding(vec),
-        });
-      }
+  const toggleDocumentPin = useCallback(async (documentId: string, pinned: boolean) => {
+    await toggleDocumentPinned(documentId, pinned);
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === documentId ? { ...d, is_pinned: pinned ? 1 : 0 } : d))
+    );
+  }, []);
 
-      const saved = await saveIndexedDocument(
-        activeWorkspaceId,
-        parsed.filename,
-        parsed.mimeType,
-        parsed.sizeBytes,
-        usedDense ? 'dense' : 'lexical',
-        indexedChunks
-      );
-      setDocuments((prev) => [saved, ...prev]);
-      return saved;
-    } finally {
-      setIsIndexingDocument(false);
-    }
-  }, [activeWorkspaceId, downloadedModels]);
+  const getDocumentChunks = useCallback(async (documentId: string) => {
+    return listDocumentChunks(documentId);
+  }, []);
 
   const removeDocumentFromWorkspace = useCallback(async (documentId: string) => {
     await deleteDocumentRecord(documentId);
@@ -645,15 +713,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const retrieveRagForQuery = useCallback(
     async (query: string) => {
-      if (!ragEnabled || documents.length === 0) {
-        return { systemContext: '', citations: [] };
+      const activeDocs = documents.filter((d) => d.is_pinned !== 0);
+      if (!ragEnabled || activeDocs.length === 0) {
+        return { systemContext: '', citations: [], queryModeNoMatch: false };
       }
 
       const ws = workspaces.find((w) => w.id === activeWorkspaceId);
       const topK = ws?.rag_top_k ?? 4;
+      const chatMode = ws?.chat_mode ?? 'chat';
+      const minScore = ws?.similarity_threshold ?? 0.15;
       const chunks = await listWorkspaceChunks(activeWorkspaceId);
       if (chunks.length === 0) {
-        return { systemContext: '', citations: [] };
+        return { systemContext: '', citations: [], queryModeNoMatch: false };
       }
 
       const embedderUri = downloadedModels.get(EMBEDDER_MODEL_ID)?.uri ?? null;
@@ -666,11 +737,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const citations = retrieveTopChunks(query, chunks, queryVec, topK);
-      const systemContext = buildRagSystemContext(chunks, citations);
-      return { systemContext, citations };
+      const citations = retrieveTopChunks(query, chunks, queryVec, topK, minScore);
+      if (chatMode === 'query' && citations.length === 0) {
+        return { systemContext: '', citations: [], queryModeNoMatch: true };
+      }
+
+      const systemContext = buildRagSystemContext(chunks, citations, chatMode);
+      return { systemContext, citations, queryModeNoMatch: false };
     },
-    [activeWorkspaceId, documents.length, downloadedModels, ragEnabled, workspaces]
+    [activeWorkspaceId, documents, downloadedModels, ragEnabled, workspaces]
   );
 
   return (
@@ -716,6 +791,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateWorkspacePrompt,
         updateWorkspaceSettings,
         attachDocumentToWorkspace,
+        attachWebUrlToWorkspace,
+        attachNoteToWorkspace,
+        toggleDocumentPin,
+        getDocumentChunks,
         removeDocumentFromWorkspace,
         addMemory,
         deleteMemory,

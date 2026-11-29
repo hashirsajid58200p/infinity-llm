@@ -43,6 +43,8 @@ export default function InfinityApp({
   device,
   onNavigate,
   onSendMessage,
+  onEditMessageAndResend,
+  onDeleteMessage,
   onRegenerateLast,
   onDismissError,
   onStopGeneration,
@@ -56,6 +58,10 @@ export default function InfinityApp({
   onCreateWorkspace,
   onUpdateWorkspaceSettings,
   onAttachDocument,
+  onAttachWebUrl,
+  onAttachNote,
+  onToggleDocumentPin,
+  onGetDocumentChunks,
   onDeleteDocument,
   onToggleRag,
   onAddMemory,
@@ -356,6 +362,7 @@ export default function InfinityApp({
           remoteConfig={remoteConfig}
           activeModelId={activeModelId}
           activeWorkspaceName={activeWorkspace?.name ?? 'Personal'}
+          workspaceChatMode={activeWorkspace?.chat_mode ?? 'chat'}
           documents={documents}
           isIndexingDocument={isIndexingDocument}
           ragEnabled={ragEnabled}
@@ -387,6 +394,12 @@ export default function InfinityApp({
           }}
           onSendPrompt={(text, modelKey) => {
             void handlePromptDispatch(text, modelKey);
+          }}
+          onEditMessageAndResend={(msgId, newContent) => {
+            void onEditMessageAndResend(msgId, newContent);
+          }}
+          onDeleteMessage={(msgId) => {
+            void onDeleteMessage(msgId);
           }}
           onRegenerateLast={() => {
             void onRegenerateLast();
@@ -473,12 +486,18 @@ export default function InfinityApp({
         onCreateWorkspace={(name) => {
           void onCreateWorkspace(name);
         }}
-        onUpdateWorkspaceSettings={(wsId, prompt, temperature, ragTopK) => {
-          void onUpdateWorkspaceSettings(wsId, prompt, temperature, ragTopK);
+        onUpdateWorkspaceSettings={(wsId, prompt, temperature, ragTopK, extra) => {
+          void onUpdateWorkspaceSettings(wsId, prompt, temperature, ragTopK, extra);
         }}
         onAttachDocument={() => {
           void onAttachDocument();
         }}
+        onAttachWebUrl={(url) => onAttachWebUrl(url)}
+        onAttachNote={(title, content) => onAttachNote(title, content)}
+        onToggleDocumentPin={(docId, pinned) => {
+          void onToggleDocumentPin(docId, pinned);
+        }}
+        onGetDocumentChunks={(docId) => onGetDocumentChunks(docId)}
         onDeleteDocument={(docId) => {
           void onDeleteDocument(docId);
         }}

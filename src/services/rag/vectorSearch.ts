@@ -116,7 +116,8 @@ export function retrieveTopChunks(
   query: string,
   chunks: StoredChunkRow[],
   queryEmbedding: number[] | null,
-  topK = 4
+  topK = 4,
+  minScore = 0.05
 ): RagCitation[] {
   if (!query.trim() || chunks.length === 0) return [];
 
@@ -138,7 +139,7 @@ export function retrieveTopChunks(
         fullContent: chunk.content,
       };
     })
-    .filter((item) => item.score > 0.05)
+    .filter((item) => item.score >= minScore)
     .sort((a, b) => b.score - a.score)
     .slice(0, topK);
 
@@ -147,7 +148,8 @@ export function retrieveTopChunks(
 
 export function buildRagSystemContext(
   chunks: StoredChunkRow[],
-  citations: RagCitation[]
+  citations: RagCitation[],
+  mode: 'chat' | 'query' = 'chat'
 ): string {
   if (citations.length === 0) return '';
 
@@ -163,10 +165,10 @@ export function buildRagSystemContext(
     })
     .join('\n\n');
 
-  return [
-    'Use the following local workspace document excerpts to answer accurately.',
-    'Cite sources inline like [1] when using them. If the answer is not in the excerpts, say so honestly.',
-    '',
-    contextBlocks,
-  ].join('\n');
+  const instruction =
+    mode === 'query'
+      ? 'STRICT QUERY MODE: Answer ONLY using the local workspace document excerpts below. Cite sources inline like [1]. If the answer is not explicitly supported by the excerpts, state that the documents do not contain that information.'
+      : 'Use the following local workspace document excerpts to answer accurately. Cite sources inline like [1] when using them. If the answer is not in the excerpts, say so honestly.';
+
+  return [instruction, '', contextBlocks].join('\n');
 }

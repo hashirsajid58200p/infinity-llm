@@ -3,10 +3,12 @@ import type {
   ConversationRecord,
   DocumentRecord,
   MessageRecord,
+  WorkspaceChatMode,
   WorkspaceRecord,
 } from '@/db/database';
 import type { ModelFitStatus } from '@/services/deviceProfile';
 import type { MemoryItem, MemoryScope } from '@/services/memoryService';
+import type { StoredChunkRow } from '@/services/rag/vectorSearch';
 import type { ExecutionMode, RemoteProviderConfig, RemoteProviderId } from '@/services/remoteProvider';
 
 export type ShellScreen = 'onboarding' | 'home' | 'chat' | 'orb' | 'models';
@@ -75,6 +77,8 @@ export interface NativeToDomState {
 export interface DomActions {
   onNavigate: (screen: ShellScreen) => Promise<void>;
   onSendMessage: (prompt: string) => Promise<void>;
+  onEditMessageAndResend: (messageId: string, newContent: string) => Promise<void>;
+  onDeleteMessage: (messageId: string) => Promise<void>;
   onRegenerateLast: () => Promise<void>;
   onDismissError: () => Promise<void>;
   onStopGeneration: () => Promise<void>;
@@ -91,9 +95,18 @@ export interface DomActions {
     workspaceId: string,
     systemPrompt: string,
     temperature: number,
-    ragTopK: number
+    ragTopK: number,
+    extra?: {
+      chatMode?: WorkspaceChatMode;
+      similarityThreshold?: number;
+      historyWindow?: number;
+    }
   ) => Promise<void>;
   onAttachDocument: () => Promise<void>;
+  onAttachWebUrl: (url: string) => Promise<void>;
+  onAttachNote: (title: string, content: string) => Promise<void>;
+  onToggleDocumentPin: (documentId: string, pinned: boolean) => Promise<void>;
+  onGetDocumentChunks: (documentId: string) => Promise<StoredChunkRow[]>;
   onDeleteDocument: (documentId: string) => Promise<void>;
   onToggleRag: (enabled: boolean) => Promise<void>;
   onAddMemory: (content: string, scope?: MemoryScope) => Promise<void>;

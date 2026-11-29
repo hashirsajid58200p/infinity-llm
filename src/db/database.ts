@@ -6,12 +6,18 @@ import type { RagCitation, StoredChunkRow } from '@/services/rag/vectorSearch';
 
 export type MessageRole = 'system' | 'user' | 'assistant';
 
+export type WorkspaceChatMode = 'chat' | 'query';
+export type DocumentSourceType = 'file' | 'url' | 'note';
+
 export interface WorkspaceRecord {
   id: string;
   name: string;
   system_prompt: string;
   temperature: number;
   rag_top_k: number;
+  chat_mode: WorkspaceChatMode;
+  similarity_threshold: number;
+  history_window: number;
   created_at: number;
   updated_at: number;
 }
@@ -32,6 +38,7 @@ export interface MessageRecord {
   content: string;
   model_id: string | null;
   tokens_per_sec: number | null;
+  duration_ms?: number | null;
   citations?: RagCitation[];
   created_at: number;
 }
@@ -44,6 +51,8 @@ export interface DocumentRecord {
   size_bytes: number;
   chunk_count: number;
   embedding_mode: 'dense' | 'lexical';
+  is_pinned: number;
+  source_type: DocumentSourceType;
   created_at: number;
 }
 
@@ -91,6 +100,9 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           system_prompt TEXT NOT NULL,
           temperature REAL NOT NULL DEFAULT 0.7,
           rag_top_k INTEGER NOT NULL DEFAULT 4,
+          chat_mode TEXT NOT NULL DEFAULT 'chat',
+          similarity_threshold REAL NOT NULL DEFAULT 0.15,
+          history_window INTEGER NOT NULL DEFAULT 12,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         );
@@ -109,6 +121,7 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           content TEXT NOT NULL,
           model_id TEXT,
           tokens_per_sec REAL,
+          duration_ms INTEGER,
           citations_json TEXT,
           created_at INTEGER NOT NULL,
           FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
@@ -121,6 +134,8 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           size_bytes INTEGER NOT NULL,
           chunk_count INTEGER NOT NULL,
           embedding_mode TEXT NOT NULL DEFAULT 'lexical',
+          is_pinned INTEGER NOT NULL DEFAULT 1,
+          source_type TEXT NOT NULL DEFAULT 'file',
           created_at INTEGER NOT NULL,
           FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
         );
@@ -171,6 +186,42 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
         'citations_json',
         'ALTER TABLE messages ADD COLUMN citations_json TEXT;'
       );
+      await ensureColumnExists(
+        db,
+        'messages',
+        'duration_ms',
+        'ALTER TABLE messages ADD COLUMN duration_ms INTEGER;'
+      );
+      await ensureColumnExists(
+        db,
+        'workspaces',
+        'chat_mode',
+        "ALTER TABLE workspaces ADD COLUMN chat_mode TEXT NOT NULL DEFAULT 'chat';"
+      );
+      await ensureColumnExists(
+        db,
+        'workspaces',
+        'similarity_threshold',
+        'ALTER TABLE workspaces ADD COLUMN similarity_threshold REAL NOT NULL DEFAULT 0.15;'
+      );
+      await ensureColumnExists(
+        db,
+        'workspaces',
+        'history_window',
+        'ALTER TABLE workspaces ADD COLUMN history_window INTEGER NOT NULL DEFAULT 12;'
+      );
+      await ensureColumnExists(
+        db,
+        'documents',
+        'is_pinned',
+        'ALTER TABLE documents ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 1;'
+      );
+      await ensureColumnExists(
+        db,
+        'documents',
+        'source_type',
+        "ALTER TABLE documents ADD COLUMN source_type TEXT NOT NULL DEFAULT 'file';"
+      );
 
       const existingDefault = await db.getFirstAsync<{ id: string }>(
         'SELECT id FROM workspaces WHERE id = ?',
@@ -179,8 +230,8 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
       if (!existingDefault) {
         const now = Date.now();
         await db.runAsync(
-          'INSERT INTO workspaces (id, name, system_prompt, temperature, rag_top_k, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [DEFAULT_WORKSPACE_ID, 'Personal', DEFAULT_SYSTEM_PROMPT, 0.7, 4, now, now]
+          'INSERT INTO workspaces (id, name, system_prompt, temperature, rag_top_k, chat_mode, similarity_threshold, history_window, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [DEFAULT_WORKSPACE_ID, 'Personal', DEFAULT_SYSTEM_PROMPT, 0.7, 4, 'chat', 0.15, 12, now, now]
         );
       } else {
         // Migrate legacy Obsidian default prompt left in existing device SQLite stores
@@ -205,6 +256,9 @@ function ensureMemoryDefaultWorkspace(): void {
       system_prompt: DEFAULT_SYSTEM_PROMPT,
       temperature: 0.7,
       rag_top_k: 4,
+      chat_mode: 'chat',
+      similarity_threshold: 0.15,
+      history_window: 12,
       created_at: now,
       updated_at: now,
     });
@@ -240,6 +294,9 @@ export async function createWorkspace(
     system_prompt: systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
     temperature: 0.7,
     rag_top_k: 4,
+    chat_mode: 'chat',
+    similarity_threshold: 0.15,
+    history_window: 12,
     created_at: now,
     updated_at: now,
   };
@@ -250,8 +307,19 @@ export async function createWorkspace(
     return ws;
   }
   await db.runAsync(
-    'INSERT INTO workspaces (id, name, system_prompt, temperature, rag_top_k, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [ws.id, ws.name, ws.system_prompt, ws.temperature, ws.rag_top_k, ws.created_at, ws.updated_at]
+    'INSERT INTO workspaces (id, name, system_prompt, temperature, rag_top_k, chat_mode, similarity_threshold, history_window, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [
+      ws.id,
+      ws.name,
+      ws.system_prompt,
+      ws.temperature,
+      ws.rag_top_k,
+      ws.chat_mode,
+      ws.similarity_threshold,
+      ws.history_window,
+      ws.created_at,
+      ws.updated_at,
+    ]
   );
   return ws;
 }
@@ -274,15 +342,32 @@ export async function updateWorkspaceSystemPrompt(id: string, systemPrompt: stri
   ]);
 }
 
+export interface WorkspaceSettingsPatch {
+  chatMode?: WorkspaceChatMode;
+  similarityThreshold?: number;
+  historyWindow?: number;
+}
+
 export async function updateWorkspaceSettings(
   id: string,
   systemPrompt: string,
   temperature: number,
-  ragTopK: number
+  ragTopK: number,
+  extra?: WorkspaceSettingsPatch
 ): Promise<void> {
   const now = Date.now();
   const clampedTemp = Math.min(1.5, Math.max(0, Number(temperature.toFixed(2))));
   const clampedTopK = Math.min(8, Math.max(1, Math.round(ragTopK)));
+  const chatMode: WorkspaceChatMode = extra?.chatMode === 'query' ? 'query' : 'chat';
+  const clampedThreshold =
+    extra?.similarityThreshold !== undefined
+      ? Math.min(0.8, Math.max(0.05, Number(extra.similarityThreshold.toFixed(2))))
+      : undefined;
+  const clampedWindow =
+    extra?.historyWindow !== undefined
+      ? Math.min(24, Math.max(4, Math.round(extra.historyWindow)))
+      : undefined;
+
   const db = await getDb();
   if (!db) {
     const ws = memoryStore.workspaces.find((w) => w.id === id);
@@ -290,13 +375,33 @@ export async function updateWorkspaceSettings(
       ws.system_prompt = systemPrompt;
       ws.temperature = clampedTemp;
       ws.rag_top_k = clampedTopK;
+      if (extra?.chatMode) ws.chat_mode = chatMode;
+      if (clampedThreshold !== undefined) ws.similarity_threshold = clampedThreshold;
+      if (clampedWindow !== undefined) ws.history_window = clampedWindow;
       ws.updated_at = now;
     }
     return;
   }
   await db.runAsync(
-    'UPDATE workspaces SET system_prompt = ?, temperature = ?, rag_top_k = ?, updated_at = ? WHERE id = ?',
-    [systemPrompt, clampedTemp, clampedTopK, now, id]
+    `UPDATE workspaces
+     SET system_prompt = ?,
+         temperature = ?,
+         rag_top_k = ?,
+         chat_mode = COALESCE(?, chat_mode),
+         similarity_threshold = COALESCE(?, similarity_threshold),
+         history_window = COALESCE(?, history_window),
+         updated_at = ?
+     WHERE id = ?`,
+    [
+      systemPrompt,
+      clampedTemp,
+      clampedTopK,
+      extra?.chatMode ? chatMode : null,
+      clampedThreshold ?? null,
+      clampedWindow ?? null,
+      now,
+      id,
+    ]
   );
 }
 
@@ -307,6 +412,33 @@ export async function deleteMessageRecord(messageId: string): Promise<void> {
     return;
   }
   await db.runAsync('DELETE FROM messages WHERE id = ?', [messageId]);
+}
+
+export async function updateMessageContent(messageId: string, content: string): Promise<void> {
+  const db = await getDb();
+  if (!db) {
+    const msg = memoryStore.messages.find((m) => m.id === messageId);
+    if (msg) msg.content = content;
+    return;
+  }
+  await db.runAsync('UPDATE messages SET content = ? WHERE id = ?', [content, messageId]);
+}
+
+export async function deleteMessagesAfter(
+  conversationId: string,
+  createdAtExclusive: number
+): Promise<void> {
+  const db = await getDb();
+  if (!db) {
+    memoryStore.messages = memoryStore.messages.filter(
+      (m) => m.conversation_id !== conversationId || m.created_at <= createdAtExclusive
+    );
+    return;
+  }
+  await db.runAsync('DELETE FROM messages WHERE conversation_id = ? AND created_at > ?', [
+    conversationId,
+    createdAtExclusive,
+  ]);
 }
 
 export async function listConversations(workspaceId?: string): Promise<ConversationRecord[]> {
@@ -393,6 +525,7 @@ interface RawMessageRow {
   content: string;
   model_id: string | null;
   tokens_per_sec: number | null;
+  duration_ms: number | null;
   citations_json: string | null;
   created_at: number;
 }
@@ -424,6 +557,7 @@ export async function listMessages(conversationId: string): Promise<MessageRecor
       content: row.content,
       model_id: row.model_id,
       tokens_per_sec: row.tokens_per_sec,
+      duration_ms: row.duration_ms ?? null,
       citations,
       created_at: row.created_at,
     };
@@ -436,7 +570,8 @@ export async function addMessage(
   content: string,
   modelId: string | null = null,
   tokensPerSec: number | null = null,
-  citations?: RagCitation[]
+  citations?: RagCitation[],
+  durationMs: number | null = null
 ): Promise<MessageRecord> {
   const now = Date.now();
   const record: MessageRecord = {
@@ -446,6 +581,7 @@ export async function addMessage(
     content,
     model_id: modelId,
     tokens_per_sec: tokensPerSec,
+    duration_ms: durationMs,
     citations: citations && citations.length > 0 ? citations : undefined,
     created_at: now,
   };
@@ -457,7 +593,7 @@ export async function addMessage(
     return record;
   }
   await db.runAsync(
-    'INSERT INTO messages (id, conversation_id, role, content, model_id, tokens_per_sec, citations_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO messages (id, conversation_id, role, content, model_id, tokens_per_sec, duration_ms, citations_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       record.id,
       record.conversation_id,
@@ -465,6 +601,7 @@ export async function addMessage(
       record.content,
       record.model_id,
       record.tokens_per_sec,
+      record.duration_ms ?? null,
       record.citations ? JSON.stringify(record.citations) : null,
       record.created_at,
     ]
@@ -492,7 +629,8 @@ export async function saveIndexedDocument(
   mimeType: string,
   sizeBytes: number,
   embeddingMode: 'dense' | 'lexical',
-  chunks: { chunkIndex: number; content: string; embeddingJson: string | null }[]
+  chunks: { chunkIndex: number; content: string; embeddingJson: string | null }[],
+  sourceType: DocumentSourceType = 'file'
 ): Promise<DocumentRecord> {
   const doc: DocumentRecord = {
     id: createId('doc'),
@@ -502,6 +640,8 @@ export async function saveIndexedDocument(
     size_bytes: sizeBytes,
     chunk_count: chunks.length,
     embedding_mode: embeddingMode,
+    is_pinned: 1,
+    source_type: sourceType,
     created_at: Date.now(),
   };
 
@@ -524,7 +664,7 @@ export async function saveIndexedDocument(
 
   await db.withExclusiveTransactionAsync(async (txn) => {
     await txn.runAsync(
-      'INSERT INTO documents (id, workspace_id, filename, mime_type, size_bytes, chunk_count, embedding_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO documents (id, workspace_id, filename, mime_type, size_bytes, chunk_count, embedding_mode, is_pinned, source_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         doc.id,
         doc.workspace_id,
@@ -533,6 +673,8 @@ export async function saveIndexedDocument(
         doc.size_bytes,
         doc.chunk_count,
         doc.embedding_mode,
+        doc.is_pinned,
+        doc.source_type,
         doc.created_at,
       ]
     );
@@ -545,6 +687,34 @@ export async function saveIndexedDocument(
   });
 
   return doc;
+}
+
+export async function toggleDocumentPinned(documentId: string, pinned: boolean): Promise<void> {
+  const val = pinned ? 1 : 0;
+  const db = await getDb();
+  if (!db) {
+    const doc = memoryStore.documents.find((d) => d.id === documentId);
+    if (doc) doc.is_pinned = val;
+    return;
+  }
+  await db.runAsync('UPDATE documents SET is_pinned = ? WHERE id = ?', [val, documentId]);
+}
+
+export async function listDocumentChunks(documentId: string): Promise<StoredChunkRow[]> {
+  const db = await getDb();
+  if (!db) {
+    return memoryStore.chunks
+      .filter((c) => c.document_id === documentId)
+      .sort((a, b) => a.chunk_index - b.chunk_index);
+  }
+  return db.getAllAsync<StoredChunkRow>(
+    `SELECT dc.id, dc.document_id, d.filename, dc.chunk_index, dc.content, dc.embedding_json
+     FROM document_chunks dc
+     INNER JOIN documents d ON d.id = dc.document_id
+     WHERE dc.document_id = ?
+     ORDER BY dc.chunk_index ASC`,
+    [documentId]
+  );
 }
 
 export async function deleteDocumentRecord(documentId: string): Promise<void> {
@@ -560,13 +730,17 @@ export async function deleteDocumentRecord(documentId: string): Promise<void> {
 export async function listWorkspaceChunks(workspaceId: string): Promise<StoredChunkRow[]> {
   const db = await getDb();
   if (!db) {
-    return memoryStore.chunks.filter((c) => c.workspace_id === workspaceId);
+    return memoryStore.chunks.filter((c) => {
+      if (c.workspace_id !== workspaceId) return false;
+      const doc = memoryStore.documents.find((d) => d.id === c.document_id);
+      return !doc || doc.is_pinned !== 0;
+    });
   }
   return db.getAllAsync<StoredChunkRow>(
     `SELECT dc.id, dc.document_id, d.filename, dc.chunk_index, dc.content, dc.embedding_json
      FROM document_chunks dc
      INNER JOIN documents d ON d.id = dc.document_id
-     WHERE dc.workspace_id = ?`,
+     WHERE dc.workspace_id = ? AND COALESCE(d.is_pinned, 1) = 1`,
     [workspaceId]
   );
 }

@@ -149,3 +149,87 @@ export async function pickAndParseLocalDocument(): Promise<ParsedLocalDocument |
     text: trimmed,
   };
 }
+
+/**
+ * Strips HTML markup, scripts, and styles into clean plain text for web-page RAG ingestion.
+ */
+export function extractTextFromHtml(html: string): { title: string; text: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '';
+
+  const stripped = html
+    .replace(/<(script|style|noscript|svg|head)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|tr|br|section|article)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { title, text: stripped };
+}
+
+export async function fetchAndParseWebUrl(rawUrl: string): Promise<ParsedLocalDocument> {
+  const trimmed = rawUrl.trim();
+  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(normalized);
+  } catch {
+    throw new Error('Enter a valid http:// or https:// web URL.');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// URLs are supported.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(parsedUrl.toString(), {
+      signal: controller.signal,
+      headers: { Accept: 'text/html, text/plain, application/json' },
+    });
+    if (!res.ok) {
+      throw new Error(`Page returned HTTP ${res.status}.`);
+    }
+    const contentType = res.headers.get('content-type') ?? 'text/plain';
+    const rawBody = await res.text();
+    const isHtml = contentType.includes('html') || /<html[\s>]/i.test(rawBody);
+    const { title, text } = isHtml
+      ? extractTextFromHtml(rawBody)
+      : { title: '', text: rawBody.trim() };
+
+    if (text.length < 30) {
+      throw new Error('Not enough readable text found on that URL (page may require JavaScript).');
+    }
+
+    const label = title ? `${title.slice(0, 48)} (${parsedUrl.hostname})` : parsedUrl.hostname + parsedUrl.pathname.slice(0, 28);
+    return {
+      filename: label,
+      mimeType: contentType.split(';')[0] || 'text/html',
+      sizeBytes: text.length,
+      text: text.slice(0, 120_000),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function parseRawNoteDocument(title: string, content: string): ParsedLocalDocument {
+  const cleanText = content.trim();
+  if (!cleanText) {
+    throw new Error('Paste some text or notes before indexing.');
+  }
+  const cleanTitle = title.trim() || `Note (${new Date().toLocaleDateString()})`;
+  return {
+    filename: cleanTitle,
+    mimeType: 'text/plain',
+    sizeBytes: cleanText.length,
+    text: cleanText,
+  };
+}

@@ -1,18 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   FileText,
+  Pencil,
   RotateCcw,
   Share2,
+  Square,
   SquarePen,
+  Trash2,
+  Volume2,
   Waves,
   X,
 } from 'lucide-react';
 
 import { CopyButton } from '@/components/animate-ui/components/buttons/copy';
 import { AutoHeight } from '@/components/animate-ui/primitives/effects/auto-height';
-import type { DocumentRecord, MessageRecord } from '@/db/database';
+import type { DocumentRecord, MessageRecord, WorkspaceChatMode } from '@/db/database';
 import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
 import { BrandMark } from '@/dom/components/BrandMark';
 import GradientASCII from '@/dom/components/GradientASCII';
@@ -40,6 +45,7 @@ interface ChatThreadViewProps {
   remoteConfig: RemoteProviderConfig;
   activeModelId: string | null;
   activeWorkspaceName: string;
+  workspaceChatMode: WorkspaceChatMode;
   documents: DocumentRecord[];
   isIndexingDocument: boolean;
   ragEnabled: boolean;
@@ -57,6 +63,8 @@ interface ChatThreadViewProps {
   onToggleRag: (enabled: boolean) => void;
   onSelectModel?: (modelKey: string) => void;
   onSendPrompt: (text: string, selectedModelId?: string) => void;
+  onEditMessageAndResend: (messageId: string, newContent: string) => void;
+  onDeleteMessage: (messageId: string) => void;
   onRegenerateLast: () => void;
   onDismissError: () => void;
   onStop: () => void;
@@ -172,6 +180,7 @@ export function ChatThreadView({
   remoteConfig,
   activeModelId,
   activeWorkspaceName,
+  workspaceChatMode,
   documents,
   isIndexingDocument,
   ragEnabled,
@@ -189,6 +198,8 @@ export function ChatThreadView({
   onToggleRag,
   onSelectModel,
   onSendPrompt,
+  onEditMessageAndResend,
+  onDeleteMessage,
   onRegenerateLast,
   onDismissError,
   onStop,
@@ -196,9 +207,42 @@ export function ChatThreadView({
 }: ChatThreadViewProps) {
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const [liveBg, setLiveBg] = useState(!reducedMotion);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const activeModel = models.find((m) => m.id === activeModelId) ?? null;
   const chatModels = models.filter((m) => m.role !== 'embedding');
   const remotePreset = getProviderPreset(remoteConfig.providerId ?? 'ollama');
+
+  useEffect(() => {
+    return () => {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // Ignore on platforms without speechSynthesis
+      }
+    };
+  }, []);
+
+  const toggleSpeak = (msgId: string, rawText: string) => {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+      return;
+    }
+    onHaptic('selection');
+    if (speakingMsgId === msgId) {
+      synth.cancel();
+      setSpeakingMsgId(null);
+      return;
+    }
+    synth.cancel();
+    const cleanText = parseThinkBlocks(rawText).content || rawText;
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.onend = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+    utterance.onerror = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+    setSpeakingMsgId(msgId);
+    synth.speak(utterance);
+  };
 
   const promptModels: PromptBarModel[] =
     executionMode === 'remote' && remoteConfig.modelName
@@ -379,15 +423,76 @@ export function ChatThreadView({
           {messages.map((msg) =>
             msg.role === 'user' ? (
               <div key={msg.id} className="flex flex-col items-end gap-1">
-                <div className="selectable-text max-w-[84%] rounded-2xl rounded-br-sm border border-white/[0.1] bg-[#18181D]/95 px-4 py-2.5 text-[15px] leading-relaxed text-[#F4F4F5]">
-                  {msg.content}
-                </div>
-                <CopyButton
-                  content={msg.content}
-                  size="xs"
-                  variant="ghost"
-                  className="text-[#71717A] hover:text-[#F4F4F5]"
-                />
+                {editingMsgId === msg.id ? (
+                  <div className="flex w-full max-w-[90%] flex-col gap-2 rounded-2xl border border-white/20 bg-[#18181D] p-3">
+                    <textarea
+                      rows={3}
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      autoFocus
+                      className="w-full resize-none rounded-lg border border-white/10 bg-[#0D0D10] p-2 text-sm text-[#F4F4F5] outline-none"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingMsgId(null)}
+                        className="min-h-8 rounded-lg border border-white/10 px-2.5 text-xs text-[#A1A1AA] hover:text-[#F4F4F5]">
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!editDraft.trim() || isGenerating}
+                        onClick={() => {
+                          const next = editDraft.trim();
+                          setEditingMsgId(null);
+                          if (next) {
+                            onHaptic('pulse');
+                            onEditMessageAndResend(msg.id, next);
+                          }
+                        }}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
+                        <Check className="h-3.5 w-3.5" strokeWidth={2} />
+                        Save & resend
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="selectable-text max-w-[84%] rounded-2xl rounded-br-sm border border-white/[0.1] bg-[#18181D]/95 px-4 py-2.5 text-[15px] leading-relaxed text-[#F4F4F5]">
+                      {msg.content}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <CopyButton
+                        content={msg.content}
+                        size="xs"
+                        variant="ghost"
+                        className="text-[#71717A] hover:text-[#F4F4F5]"
+                      />
+                      {!isGenerating && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Edit message"
+                            onClick={() => {
+                              onHaptic('tick');
+                              setEditingMsgId(msg.id);
+                              setEditDraft(msg.content);
+                            }}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#71717A] hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                            <Pencil className="h-3 w-3" strokeWidth={1.65} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete message"
+                            onClick={() => onDeleteMessage(msg.id)}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#71717A] hover:bg-red-500/15 hover:text-red-400">
+                            <Trash2 className="h-3 w-3" strokeWidth={1.65} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               <div key={msg.id} className="flex items-start gap-3">
@@ -397,11 +502,22 @@ export function ChatThreadView({
                   {msg.citations && msg.citations.length > 0 && (
                     <SourcesExpander citations={msg.citations} />
                   )}
-                  <div className="mt-2 flex items-center gap-3 text-[#71717A]">
+                  <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[#71717A]">
                     <span className="tabular-nums text-[11px]">
+                      {typeof msg.duration_ms === 'number' && msg.duration_ms > 0
+                        ? `${(msg.duration_ms / 1000).toFixed(1)}s`
+                        : null}
+                      {typeof msg.duration_ms === 'number' &&
+                      msg.duration_ms > 0 &&
+                      typeof msg.tokens_per_sec === 'number' &&
+                      msg.tokens_per_sec > 0
+                        ? ' · '
+                        : null}
                       {typeof msg.tokens_per_sec === 'number' && msg.tokens_per_sec > 0
                         ? `${msg.tokens_per_sec.toFixed(1)} tok/s`
-                        : msg.model_id ?? 'Assistant'}
+                        : !msg.duration_ms
+                          ? msg.model_id ?? 'Assistant'
+                          : null}
                     </span>
                     <CopyButton
                       content={msg.content}
@@ -409,6 +525,28 @@ export function ChatThreadView({
                       variant="ghost"
                       className="text-[#71717A] hover:text-[#F4F4F5]"
                     />
+                    {typeof window !== 'undefined' && 'speechSynthesis' in window && (
+                      <button
+                        type="button"
+                        aria-label={speakingMsgId === msg.id ? 'Stop reading' : 'Read aloud'}
+                        onClick={() => toggleSpeak(msg.id, msg.content)}
+                        className="inline-flex min-h-7 items-center gap-1 rounded-md px-1.5 text-[11px] text-[#71717A] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                        {speakingMsgId === msg.id ? (
+                          <Square className="h-3 w-3 text-[#F4F4F5]" strokeWidth={1.75} />
+                        ) : (
+                          <Volume2 className="h-3 w-3" strokeWidth={1.75} />
+                        )}
+                      </button>
+                    )}
+                    {!isGenerating && (
+                      <button
+                        type="button"
+                        aria-label="Delete message"
+                        onClick={() => onDeleteMessage(msg.id)}
+                        className="inline-flex min-h-7 items-center rounded-md px-1 text-[#71717A] transition-colors hover:bg-red-500/15 hover:text-red-400">
+                        <Trash2 className="h-3 w-3" strokeWidth={1.65} />
+                      </button>
+                    )}
                     {msg.id === lastAssistantId && !isGenerating && (
                       <button
                         type="button"
@@ -503,7 +641,7 @@ export function ChatThreadView({
                     ? 'border-white/20 bg-white/10 text-[#F4F4F5]'
                     : 'border-white/[0.08] bg-[#0D0D10] text-[#71717A]'
                 }`}>
-                RAG: {ragEnabled ? 'On' : 'Off'}
+                RAG: {ragEnabled ? (workspaceChatMode === 'query' ? 'Query' : 'On') : 'Off'}
               </button>
             </div>
           )}

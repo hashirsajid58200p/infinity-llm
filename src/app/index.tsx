@@ -8,9 +8,12 @@ import {
   addMessage,
   DEFAULT_SYSTEM_PROMPT,
   deleteMessageRecord,
+  deleteMessagesAfter,
   listMessages,
   MessageRecord,
   updateConversationTitle,
+  updateMessageContent,
+  type WorkspaceSettingsPatch,
 } from '@/db/database';
 import InfinityApp from '@/dom/InfinityApp';
 import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
@@ -108,6 +111,10 @@ export default function RootAppScreen() {
     updateWorkspacePrompt,
     updateWorkspaceSettings,
     attachDocumentToWorkspace,
+    attachWebUrlToWorkspace,
+    attachNoteToWorkspace,
+    toggleDocumentPin,
+    getDocumentChunks,
     removeDocumentFromWorkspace,
     addMemory,
     deleteMemory,
@@ -233,8 +240,25 @@ export default function RootAppScreen() {
       const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
       const baseSystem = activeWorkspace?.system_prompt || DEFAULT_SYSTEM_PROMPT;
       const temperature = activeWorkspace?.temperature ?? 0.7;
+      const historyWindow = activeWorkspace?.history_window ?? 12;
       const memoriesBlock = formatMemoriesForPrompt(memories);
       const rag = await retrieveRagForQuery(queryText);
+
+      if (rag.queryModeNoMatch) {
+        const refusalMsg = await addMessage(
+          convId,
+          'assistant',
+          `No matching excerpts found in your pinned workspace documents (min similarity ${(activeWorkspace?.similarity_threshold ?? 0.15).toFixed(2)}). Lower the similarity threshold or switch workspace mode to **Chat** to allow general knowledge.`,
+          activeModelTag,
+          null,
+          undefined,
+          0
+        );
+        setMessages((prev) => [...prev, refusalMsg]);
+        setIsGenerating(false);
+        HapticsService.tick();
+        return;
+      }
 
       const combinedSystem = [baseSystem, memoriesBlock, rag.systemContext]
         .filter(Boolean)
@@ -242,12 +266,13 @@ export default function RootAppScreen() {
 
       const promptMessages: RNLlamaOAICompatibleMessage[] = [
         { role: 'system', content: combinedSystem },
-        ...history.slice(-12).map((m) => ({
+        ...history.slice(-historyWindow).map((m) => ({
           role: m.role,
           content: m.content,
         })),
       ];
 
+      const startedAt = Date.now();
       try {
         const onToken = (accumulated: string) => {
           const now = Date.now();
@@ -262,13 +287,15 @@ export default function RootAppScreen() {
           ? await remoteProvider.streamReply(remoteConfig, promptMessages, onToken, temperature)
           : await llmService.generateReply(promptMessages, onToken, temperature);
 
+        const durationMs = Date.now() - startedAt;
         const assistantMsg = await addMessage(
           convId,
           'assistant',
           result.text || '(Empty response)',
           activeModelTag,
           result.tokensPerSecond,
-          rag.citations
+          rag.citations,
+          durationMs
         );
         setMessages((prev) => [...prev, assistantMsg]);
         HapticsService.tick();
@@ -346,6 +373,46 @@ export default function RootAppScreen() {
       engine.activeModelTag
     );
   }, [activeConversationId, executeCompletion, isGenerating, messages, validateActiveEngine]);
+
+  const handleEditMessageAndResend = useCallback(
+    async (messageId: string, newContent: string) => {
+      const trimmed = newContent.trim();
+      if (!trimmed || isGenerating || !activeConversationId) return;
+      const engine = validateActiveEngine();
+      if (!engine) return;
+
+      const idx = messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+
+      const target = messages[idx];
+      await updateMessageContent(messageId, trimmed);
+      await deleteMessagesAfter(activeConversationId, target.created_at);
+
+      const truncatedHistory = messages
+        .slice(0, idx + 1)
+        .map((m) => (m.id === messageId ? { ...m, content: trimmed } : m));
+      setMessages(truncatedHistory);
+
+      await executeCompletion(
+        activeConversationId,
+        truncatedHistory,
+        trimmed,
+        engine.isRemote,
+        engine.activeModelTag
+      );
+    },
+    [activeConversationId, executeCompletion, isGenerating, messages, validateActiveEngine]
+  );
+
+  const handleDeleteMessage = useCallback(
+    async (messageId: string) => {
+      if (isGenerating) return;
+      await deleteMessageRecord(messageId);
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      HapticsService.tick();
+    },
+    [isGenerating]
+  );
 
   const handleDismissError = useCallback(async () => {
     setChatError(null);
@@ -426,8 +493,14 @@ export default function RootAppScreen() {
   );
 
   const handleUpdateWorkspaceSettings = useCallback(
-    async (workspaceId: string, systemPrompt: string, temperature: number, ragTopK: number) => {
-      await updateWorkspaceSettings(workspaceId, systemPrompt, temperature, ragTopK);
+    async (
+      workspaceId: string,
+      systemPrompt: string,
+      temperature: number,
+      ragTopK: number,
+      extra?: WorkspaceSettingsPatch
+    ) => {
+      await updateWorkspaceSettings(workspaceId, systemPrompt, temperature, ragTopK, extra);
       HapticsService.stamp();
     },
     [updateWorkspaceSettings]
@@ -444,6 +517,49 @@ export default function RootAppScreen() {
       Alert.alert('Document Indexing Error', message);
     }
   }, [attachDocumentToWorkspace]);
+
+  const handleAttachWebUrl = useCallback(
+    async (url: string) => {
+      try {
+        await attachWebUrlToWorkspace(url);
+        HapticsService.stamp();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to fetch URL.';
+        Alert.alert('Web URL Indexing Error', message);
+        throw err;
+      }
+    },
+    [attachWebUrlToWorkspace]
+  );
+
+  const handleAttachNote = useCallback(
+    async (title: string, content: string) => {
+      try {
+        await attachNoteToWorkspace(title, content);
+        HapticsService.stamp();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to index note.';
+        Alert.alert('Note Indexing Error', message);
+        throw err;
+      }
+    },
+    [attachNoteToWorkspace]
+  );
+
+  const handleToggleDocumentPin = useCallback(
+    async (documentId: string, pinned: boolean) => {
+      await toggleDocumentPin(documentId, pinned);
+      HapticsService.selection();
+    },
+    [toggleDocumentPin]
+  );
+
+  const handleGetDocumentChunks = useCallback(
+    async (documentId: string) => {
+      return getDocumentChunks(documentId);
+    },
+    [getDocumentChunks]
+  );
 
   const handleDeleteDocument = useCallback(
     async (documentId: string) => {
@@ -661,6 +777,8 @@ export default function RootAppScreen() {
           device={deviceStats}
           onNavigate={handleNavigate}
           onSendMessage={handleSendMessage}
+          onEditMessageAndResend={handleEditMessageAndResend}
+          onDeleteMessage={handleDeleteMessage}
           onRegenerateLast={handleRegenerateLast}
           onDismissError={handleDismissError}
           onStopGeneration={handleStopGeneration}
@@ -675,6 +793,10 @@ export default function RootAppScreen() {
           onUpdateWorkspacePrompt={handleUpdateWorkspacePrompt}
           onUpdateWorkspaceSettings={handleUpdateWorkspaceSettings}
           onAttachDocument={handleAttachDocument}
+          onAttachWebUrl={handleAttachWebUrl}
+          onAttachNote={handleAttachNote}
+          onToggleDocumentPin={handleToggleDocumentPin}
+          onGetDocumentChunks={handleGetDocumentChunks}
           onDeleteDocument={handleDeleteDocument}
           onToggleRag={handleToggleRag}
           onAddMemory={handleAddMemory}

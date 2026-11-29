@@ -2,13 +2,18 @@ import React, { useEffect, useState } from 'react';
 import {
   Brain,
   Check,
+  ChevronDown,
   FileText,
   FolderOpen,
+  Globe,
   MessageSquare,
   Paperclip,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   SlidersHorizontal,
+  StickyNote,
   Trash2,
 } from 'lucide-react';
 
@@ -23,9 +28,11 @@ import { DEFAULT_SYSTEM_PROMPT } from '@/constants/prompts';
 import type {
   ConversationRecord,
   DocumentRecord,
+  WorkspaceChatMode,
   WorkspaceRecord,
 } from '@/db/database';
 import type { MemoryItem, MemoryScope } from '@/services/memoryService';
+import type { StoredChunkRow } from '@/services/rag/vectorSearch';
 
 interface HistorySheetProps {
   open: boolean;
@@ -43,9 +50,18 @@ interface HistorySheetProps {
     workspaceId: string,
     systemPrompt: string,
     temperature: number,
-    ragTopK: number
+    ragTopK: number,
+    extra?: {
+      chatMode?: WorkspaceChatMode;
+      similarityThreshold?: number;
+      historyWindow?: number;
+    }
   ) => void;
   onAttachDocument: () => void;
+  onAttachWebUrl: (url: string) => Promise<void>;
+  onAttachNote: (title: string, content: string) => Promise<void>;
+  onToggleDocumentPin: (docId: string, pinned: boolean) => void;
+  onGetDocumentChunks: (docId: string) => Promise<StoredChunkRow[]>;
   onDeleteDocument: (docId: string) => void;
   onAddMemory: (content: string, scope: MemoryScope) => void;
   onDeleteMemory: (memoryId: string) => void;
@@ -71,6 +87,10 @@ export function HistorySheet({
   onCreateWorkspace,
   onUpdateWorkspaceSettings,
   onAttachDocument,
+  onAttachWebUrl,
+  onAttachNote,
+  onToggleDocumentPin,
+  onGetDocumentChunks,
   onDeleteDocument,
   onAddMemory,
   onDeleteMemory,
@@ -86,12 +106,23 @@ export function HistorySheet({
   const [promptDraft, setPromptDraft] = useState('');
   const [tempDraft, setTempDraft] = useState(0.7);
   const [topKDraft, setTopKDraft] = useState(4);
+  const [chatModeDraft, setChatModeDraft] = useState<WorkspaceChatMode>('chat');
+  const [thresholdDraft, setThresholdDraft] = useState(0.15);
+  const [historyWindowDraft, setHistoryWindowDraft] = useState(12);
   const [promptSaved, setPromptSaved] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [newMemoryText, setNewMemoryText] = useState('');
   const [memoryScope, setMemoryScope] = useState<MemoryScope>('workspace');
   const [addingMemory, setAddingMemory] = useState(false);
+  const [docInputMode, setDocInputMode] = useState<'none' | 'url' | 'note'>('none');
+  const [webUrlDraft, setWebUrlDraft] = useState('');
+  const [noteTitleDraft, setNoteTitleDraft] = useState('');
+  const [noteBodyDraft, setNoteBodyDraft] = useState('');
+  const [docFormError, setDocFormError] = useState<string | null>(null);
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [previewChunks, setPreviewChunks] = useState<StoredChunkRow[]>([]);
+  const [loadingChunks, setLoadingChunks] = useState(false);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
@@ -99,12 +130,20 @@ export function HistorySheet({
     setPromptDraft(activeWorkspace?.system_prompt ?? DEFAULT_SYSTEM_PROMPT);
     setTempDraft(activeWorkspace?.temperature ?? 0.7);
     setTopKDraft(activeWorkspace?.rag_top_k ?? 4);
+    setChatModeDraft(activeWorkspace?.chat_mode ?? 'chat');
+    setThresholdDraft(activeWorkspace?.similarity_threshold ?? 0.15);
+    setHistoryWindowDraft(activeWorkspace?.history_window ?? 12);
     setPromptSaved(false);
+    setPreviewDocId(null);
+    setPreviewChunks([]);
   }, [
     activeWorkspace?.id,
     activeWorkspace?.system_prompt,
     activeWorkspace?.temperature,
     activeWorkspace?.rag_top_k,
+    activeWorkspace?.chat_mode,
+    activeWorkspace?.similarity_threshold,
+    activeWorkspace?.history_window,
   ]);
 
   return (
@@ -197,9 +236,29 @@ export function HistorySheet({
 
           {editingPrompt && (
             <div className="mt-2 flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
-              <span className="text-[11px] font-medium text-[#A1A1AA]">
-                Workspace settings ({activeWorkspace?.name ?? 'Workspace'})
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#A1A1AA]">
+                  Workspace settings ({activeWorkspace?.name ?? 'Workspace'})
+                </span>
+                <div className="inline-flex rounded-lg border border-white/10 bg-[#0D0D10] p-0.5">
+                  {(['chat', 'query'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        setChatModeDraft(mode);
+                        setPromptSaved(false);
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium capitalize transition-colors ${
+                        chatModeDraft === mode
+                          ? 'bg-[#F4F4F5] text-[#050507]'
+                          : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                      }`}>
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <textarea
                 rows={3}
                 value={promptDraft}
@@ -246,6 +305,42 @@ export function HistorySheet({
                     className="w-full accent-[#F4F4F5]"
                   />
                 </label>
+                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
+                  <span className="flex justify-between tabular-nums">
+                    <span>Min similarity</span>
+                    <span className="text-[#F4F4F5]">{thresholdDraft.toFixed(2)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min="0.05"
+                    max="0.8"
+                    step="0.05"
+                    value={thresholdDraft}
+                    onChange={(e) => {
+                      setThresholdDraft(Number(e.target.value));
+                      setPromptSaved(false);
+                    }}
+                    className="w-full accent-[#F4F4F5]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
+                  <span className="flex justify-between tabular-nums">
+                    <span>History turns</span>
+                    <span className="text-[#F4F4F5]">{historyWindowDraft}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min="4"
+                    max="24"
+                    step="2"
+                    value={historyWindowDraft}
+                    onChange={(e) => {
+                      setHistoryWindowDraft(Number(e.target.value));
+                      setPromptSaved(false);
+                    }}
+                    className="w-full accent-[#F4F4F5]"
+                  />
+                </label>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <button
@@ -254,6 +349,9 @@ export function HistorySheet({
                     setPromptDraft(DEFAULT_SYSTEM_PROMPT);
                     setTempDraft(0.7);
                     setTopKDraft(4);
+                    setChatModeDraft('chat');
+                    setThresholdDraft(0.15);
+                    setHistoryWindowDraft(12);
                     setPromptSaved(false);
                   }}
                   className="text-[11px] text-[#71717A] hover:text-[#F4F4F5]">
@@ -266,7 +364,12 @@ export function HistorySheet({
                       activeWorkspaceId,
                       promptDraft.trim() || DEFAULT_SYSTEM_PROMPT,
                       tempDraft,
-                      topKDraft
+                      topKDraft,
+                      {
+                        chatMode: chatModeDraft,
+                        similarityThreshold: thresholdDraft,
+                        historyWindow: historyWindowDraft,
+                      }
                     );
                     setPromptSaved(true);
                     setTimeout(() => setPromptSaved(false), 1800);
@@ -406,44 +509,238 @@ export function HistorySheet({
 
           {drawerTab === 'docs' && (
             <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                disabled={isIndexingDocument}
-                onClick={onAttachDocument}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#16161B] text-xs font-medium text-[#F4F4F5] hover:bg-white/10 disabled:opacity-50">
-                <Paperclip className="h-3.5 w-3.5" strokeWidth={1.65} />
-                {isIndexingDocument ? 'Indexing file...' : 'Attach PDF, TXT, MD, or CSV'}
-              </button>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={isIndexingDocument}
+                  onClick={onAttachDocument}
+                  className="inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#16161B] px-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/10 disabled:opacity-50">
+                  <Paperclip className="h-3.5 w-3.5" strokeWidth={1.65} />
+                  <span>{isIndexingDocument ? 'Wait...' : 'File'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isIndexingDocument}
+                  onClick={() => {
+                    setDocFormError(null);
+                    setDocInputMode((prev) => (prev === 'url' ? 'none' : 'url'));
+                  }}
+                  className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    docInputMode === 'url'
+                      ? 'border-white/30 bg-white/15 text-[#F4F4F5]'
+                      : 'border-white/15 bg-[#16161B] text-[#E4E4E7] hover:bg-white/10'
+                  }`}>
+                  <Globe className="h-3.5 w-3.5" strokeWidth={1.65} />
+                  <span>Web URL</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isIndexingDocument}
+                  onClick={() => {
+                    setDocFormError(null);
+                    setDocInputMode((prev) => (prev === 'note' ? 'none' : 'note'));
+                  }}
+                  className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    docInputMode === 'note'
+                      ? 'border-white/30 bg-white/15 text-[#F4F4F5]'
+                      : 'border-white/15 bg-[#16161B] text-[#E4E4E7] hover:bg-white/10'
+                  }`}>
+                  <StickyNote className="h-3.5 w-3.5" strokeWidth={1.65} />
+                  <span>Note</span>
+                </button>
+              </div>
+
+              {docInputMode === 'url' && (
+                <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
+                  <input
+                    type="url"
+                    placeholder="https://docs.example.com/guide"
+                    value={webUrlDraft}
+                    onChange={(e) => {
+                      setWebUrlDraft(e.target.value);
+                      setDocFormError(null);
+                    }}
+                    className="min-h-9 rounded-lg border border-white/10 bg-[#0D0D10] px-2.5 text-xs text-[#F4F4F5] outline-none"
+                  />
+                  {docFormError && <div className="text-[11px] text-red-400">{docFormError}</div>}
+                  <button
+                    type="button"
+                    disabled={isIndexingDocument || !webUrlDraft.trim()}
+                    onClick={async () => {
+                      setDocFormError(null);
+                      try {
+                        await onAttachWebUrl(webUrlDraft.trim());
+                        setWebUrlDraft('');
+                        setDocInputMode('none');
+                      } catch (err) {
+                        setDocFormError(
+                          err instanceof Error ? err.message : 'Unable to fetch webpage.'
+                        );
+                      }
+                    }}
+                    className="min-h-8 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
+                    {isIndexingDocument ? 'Fetching & indexing...' : 'Fetch & index page'}
+                  </button>
+                </div>
+              )}
+
+              {docInputMode === 'note' && (
+                <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
+                  <input
+                    type="text"
+                    placeholder="Note title (optional)"
+                    value={noteTitleDraft}
+                    onChange={(e) => setNoteTitleDraft(e.target.value)}
+                    className="min-h-9 rounded-lg border border-white/10 bg-[#0D0D10] px-2.5 text-xs text-[#F4F4F5] outline-none"
+                  />
+                  <textarea
+                    rows={4}
+                    placeholder="Paste text, code, or private notes to index..."
+                    value={noteBodyDraft}
+                    onChange={(e) => {
+                      setNoteBodyDraft(e.target.value);
+                      setDocFormError(null);
+                    }}
+                    className="w-full resize-none rounded-lg border border-white/10 bg-[#0D0D10] p-2 text-xs text-[#F4F4F5] outline-none"
+                  />
+                  {docFormError && <div className="text-[11px] text-red-400">{docFormError}</div>}
+                  <button
+                    type="button"
+                    disabled={isIndexingDocument || !noteBodyDraft.trim()}
+                    onClick={async () => {
+                      setDocFormError(null);
+                      try {
+                        await onAttachNote(noteTitleDraft, noteBodyDraft);
+                        setNoteTitleDraft('');
+                        setNoteBodyDraft('');
+                        setDocInputMode('none');
+                      } catch (err) {
+                        setDocFormError(
+                          err instanceof Error ? err.message : 'Unable to index note.'
+                        );
+                      }
+                    }}
+                    className="min-h-8 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
+                    {isIndexingDocument ? 'Indexing...' : 'Index note into RAG'}
+                  </button>
+                </div>
+              )}
 
               {documents.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-center text-xs text-[#71717A]">
                   No documents indexed in this workspace yet.
                 </div>
               ) : (
-                documents.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#16161B] px-3 py-2.5">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <FileText className="h-4 w-4 shrink-0 text-[#A1A1AA]" strokeWidth={1.65} />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-[#F4F4F5]">
-                          {doc.filename}
+                documents.map((doc) => {
+                  const isPinned = doc.is_pinned !== 0;
+                  const isPreviewOpen = previewDocId === doc.id;
+                  const SourceIcon =
+                    doc.source_type === 'url'
+                      ? Globe
+                      : doc.source_type === 'note'
+                        ? StickyNote
+                        : FileText;
+                  return (
+                    <div
+                      key={doc.id}
+                      className={`flex flex-col rounded-xl border bg-[#16161B] px-3 py-2.5 transition-opacity ${
+                        isPinned
+                          ? 'border-white/[0.08] opacity-100'
+                          : 'border-white/[0.04] opacity-60'
+                      }`}>
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <SourceIcon
+                            className="h-4 w-4 shrink-0 text-[#A1A1AA]"
+                            strokeWidth={1.65}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-[#F4F4F5]">
+                              {doc.filename}
+                            </div>
+                            <div className="tabular-nums text-[11px] text-[#71717A]">
+                              {doc.chunk_count} chunks · {doc.embedding_mode} ·{' '}
+                              {isPinned ? 'Active' : 'Paused'}
+                            </div>
+                          </div>
                         </div>
-                        <div className="tabular-nums text-[11px] text-[#71717A]">
-                          {doc.chunk_count} chunks · {doc.embedding_mode}
+                        <div className="flex shrink-0 items-center">
+                          <button
+                            type="button"
+                            aria-label={isPinned ? 'Pause in RAG' : 'Pin in RAG'}
+                            title={isPinned ? 'Pause in RAG' : 'Include in RAG'}
+                            onClick={() => onToggleDocumentPin(doc.id, !isPinned)}
+                            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              isPinned
+                                ? 'text-[#E4E4E7] hover:bg-white/10'
+                                : 'text-[#71717A] hover:bg-white/10 hover:text-[#F4F4F5]'
+                            }`}>
+                            {isPinned ? (
+                              <Pin className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            ) : (
+                              <PinOff className="h-3.5 w-3.5" strokeWidth={1.65} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Preview chunks"
+                            onClick={async () => {
+                              if (isPreviewOpen) {
+                                setPreviewDocId(null);
+                                return;
+                              }
+                              setPreviewDocId(doc.id);
+                              setLoadingChunks(true);
+                              try {
+                                const rows = await onGetDocumentChunks(doc.id);
+                                setPreviewChunks(rows);
+                              } finally {
+                                setLoadingChunks(false);
+                              }
+                            }}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#71717A] hover:bg-white/10 hover:text-[#F4F4F5]">
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 transition-transform ${
+                                isPreviewOpen ? 'rotate-180' : ''
+                              }`}
+                              strokeWidth={1.65}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${doc.filename}`}
+                            onClick={() => onDeleteDocument(doc.id)}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#71717A] hover:bg-red-500/15 hover:text-red-400">
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.65} />
+                          </button>
                         </div>
                       </div>
+
+                      {isPreviewOpen && (
+                        <div className="mt-2 flex max-h-44 flex-col gap-1.5 overflow-y-auto border-t border-white/[0.06] pt-2">
+                          {loadingChunks ? (
+                            <div className="text-[11px] text-[#71717A]">Loading chunks...</div>
+                          ) : previewChunks.length === 0 ? (
+                            <div className="text-[11px] text-[#71717A]">No chunks stored.</div>
+                          ) : (
+                            previewChunks.map((ch) => (
+                              <div
+                                key={ch.id}
+                                className="rounded-lg border border-white/[0.05] bg-[#0D0D10] p-2 text-[11px]">
+                                <div className="tabular-nums text-[10px] text-[#71717A]">
+                                  Chunk {ch.chunk_index + 1} · {ch.content.length} chars
+                                </div>
+                                <div className="mt-0.5 line-clamp-3 text-[#A1A1AA]">
+                                  {ch.content.replace(/^\[Source:[^\]]+\]\n?/, '').trim()}
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${doc.filename}`}
-                      onClick={() => onDeleteDocument(doc.id)}
-                      className="ml-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#71717A] hover:bg-red-500/15 hover:text-red-400">
-                      <Trash2 className="h-4 w-4" strokeWidth={1.65} />
-                    </button>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
