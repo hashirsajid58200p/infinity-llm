@@ -28,6 +28,7 @@ import {
 import { formatBytes } from '@/constants/models';
 import type { DomDeviceStats, DomModelItem, ShellScreen } from '@/dom/bridge/types';
 import { ProviderBadge } from '@/dom/components/ProviderBadge';
+import SpotlightCard from '@/dom/components/SpotlightCard';
 import { ConfirmDialog } from '@/dom/overlays/ConfirmDialog';
 import {
   getProviderPreset,
@@ -494,9 +495,13 @@ export function ModelHubView({
                   const loadPct = Math.round(model.loadProgress * 100);
 
                   return (
-                    <div
+                    <SpotlightCard
                       key={model.id}
-                      className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#0D0D10] p-4">
+                      spotlightColor="#E4E4E7"
+                      intensity={0.07}
+                      borderGlow={0.22}
+                      ambient={false}
+                      className="flex flex-col gap-3 rounded-2xl bg-[#0D0D10] p-4">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <h2 className="text-[15px] font-semibold text-[#F4F4F5]">
@@ -647,7 +652,7 @@ export function ModelHubView({
                           </>
                         )}
                       </div>
-                    </div>
+                    </SpotlightCard>
                   );
                 })}
               </div>

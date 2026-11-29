@@ -182,6 +182,12 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           'INSERT INTO workspaces (id, name, system_prompt, temperature, rag_top_k, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
           [DEFAULT_WORKSPACE_ID, 'Personal', DEFAULT_SYSTEM_PROMPT, 0.7, 4, now, now]
         );
+      } else {
+        // Migrate legacy Obsidian default prompt left in existing device SQLite stores
+        await db.runAsync(
+          `UPDATE workspaces SET system_prompt = ? WHERE system_prompt LIKE 'You are Obsidian%'`,
+          [DEFAULT_SYSTEM_PROMPT]
+        );
       }
 
       return db;

@@ -7,8 +7,10 @@ import {
   SquarePen,
 } from 'lucide-react';
 
+import { ShimmeringText } from '@/components/animate-ui/primitives/texts/shimmering';
 import type { DocumentRecord } from '@/db/database';
 import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
+import BlurText from '@/dom/components/BlurText';
 import { BrandMark } from '@/dom/components/BrandMark';
 import GradientASCII from '@/dom/components/GradientASCII';
 import PromptBar, { type PromptBarModel, type PromptBarSource } from '@/dom/components/PromptBar';
@@ -207,11 +209,34 @@ export function HomeCanvas({
             className="h-12 w-12 border-0 bg-transparent p-0"
           />
           <h1 className="max-w-[300px] [text-wrap:balance] text-[clamp(1.65rem,1.3rem+1.6vw,2.1rem)] font-medium leading-[1.22] tracking-tight text-[#F4F4F5]">
-            What would you like to explore?
+            {reducedMotion ? (
+              'What would you like to explore?'
+            ) : (
+              <BlurText
+                text="What would you like to explore?"
+                animateBy="words"
+                direction="bottom"
+                delay={45}
+                stepDuration={0.35}
+                trigger="load"
+                color="#F4F4F5"
+              />
+            )}
           </h1>
           <p className="text-xs text-[#71717A]">
-            {activeWorkspaceName}
-            {documents.length > 0 ? ` · ${documents.length} docs` : ''}
+            {isIndexingDocument ? (
+              <ShimmeringText
+                text="Indexing workspace document..."
+                color="#71717A"
+                shimmeringColor="#F4F4F5"
+                duration={1.2}
+              />
+            ) : (
+              <>
+                {activeWorkspaceName}
+                {documents.length > 0 ? ` · ${documents.length} docs` : ''}
+              </>
+            )}
           </p>
           {needsSetup && (
             <button

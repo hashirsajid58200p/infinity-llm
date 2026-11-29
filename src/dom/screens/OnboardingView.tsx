@@ -14,6 +14,7 @@ import {
 
 import { formatBytes } from '@/constants/models';
 import type { DomDeviceStats, DomModelItem } from '@/dom/bridge/types';
+import BlurText from '@/dom/components/BlurText';
 import { BrandMark } from '@/dom/components/BrandMark';
 import GradientASCII from '@/dom/components/GradientASCII';
 import { ProviderBadge } from '@/dom/components/ProviderBadge';
@@ -200,7 +201,19 @@ export function OnboardingView({
             <>
               <div className="flex flex-col gap-2 pt-2">
                 <h1 className="text-[clamp(1.5rem,1.2rem+1.5vw,2rem)] font-semibold leading-tight tracking-tight text-[#F4F4F5]">
-                  Set up your AI workspace
+                  {device.reducedMotion ? (
+                    'Set up your AI workspace'
+                  ) : (
+                    <BlurText
+                      text="Set up your AI workspace"
+                      animateBy="words"
+                      direction="bottom"
+                      delay={45}
+                      stepDuration={0.35}
+                      trigger="load"
+                      color="#F4F4F5"
+                    />
+                  )}
                 </h1>
                 <p className="text-sm leading-relaxed text-[#A1A1AA]">
                   Choose whether to run models locally on your phone, over your home Wi-Fi, or with
