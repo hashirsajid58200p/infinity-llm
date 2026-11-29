@@ -18,7 +18,7 @@ import {
 import { CopyButton } from '@/components/animate-ui/components/buttons/copy';
 import { AutoHeight } from '@/components/animate-ui/primitives/effects/auto-height';
 import type { DocumentRecord, MessageRecord, WorkspaceChatMode } from '@/db/database';
-import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
+import type { DomModelItem, DomPendingImage, ShellScreen } from '@/dom/bridge/types';
 import { BrandMark } from '@/dom/components/BrandMark';
 import GradientASCII from '@/dom/components/GradientASCII';
 import LatticeLoader from '@/dom/components/LatticeLoader';
@@ -53,12 +53,15 @@ interface ChatThreadViewProps {
   isGenerating: boolean;
   streamingText: string;
   streamingThinking: string;
+  pendingImage: DomPendingImage | null;
   chatError: string | null;
   reducedMotion: boolean;
   onNavigate: (screen: ShellScreen) => void;
   onOpenHistory: () => void;
   onNewChat: () => void;
   onAttachDocument: () => void;
+  onPickImage: () => void;
+  onClearPendingImage: () => void;
   onDictate?: () => string | void | Promise<string | void>;
   onExportConversation: (format?: ExportFormat) => void;
   onToggleRag: (enabled: boolean) => void;
@@ -188,12 +191,15 @@ export function ChatThreadView({
   isGenerating,
   streamingText,
   streamingThinking,
+  pendingImage,
   chatError,
   reducedMotion,
   onNavigate,
   onOpenHistory,
   onNewChat,
   onAttachDocument,
+  onPickImage,
+  onClearPendingImage,
   onDictate,
   onExportConversation,
   onToggleRag,
@@ -270,7 +276,7 @@ export function ChatThreadView({
     {
       key: 'attach',
       name: isIndexingDocument ? 'Indexing doc...' : 'Attach local file',
-      description: 'PDF, TXT, MD, CSV',
+      description: 'PDF, DOCX, XLSX, PPTX, TXT, MD',
       attach: true,
     },
     ...documents.map((doc) => ({
@@ -485,6 +491,13 @@ export function ChatThreadView({
                 ) : (
                   <>
                     <div className="selectable-text max-w-[84%] rounded-2xl rounded-br-sm border border-white/[0.1] bg-[#18181D]/95 px-4 py-2.5 text-[15px] leading-relaxed text-[#F4F4F5]">
+                      {msg.image_data_url && (
+                        <img
+                          src={msg.image_data_url}
+                          alt="User attachment"
+                          className="mb-2 max-h-56 w-full rounded-xl object-cover"
+                        />
+                      )}
                       {msg.content}
                     </div>
                     <div className="flex items-center gap-1">
@@ -689,6 +702,7 @@ export function ChatThreadView({
             sources={docSources}
             commands={SLASH_COMMAND_CATALOG}
             busy={isGenerating}
+            pendingImage={pendingImage}
             background="#131317"
             color="#F4F4F5"
             menuBackground="#18181D"
@@ -696,6 +710,14 @@ export function ChatThreadView({
             onAttach={() => {
               onHaptic('tick');
               onAttachDocument();
+            }}
+            onPickImage={() => {
+              onHaptic('tick');
+              onPickImage();
+            }}
+            onClearImage={() => {
+              onHaptic('tick');
+              onClearPendingImage();
             }}
             onDictate={onDictate}
             onSelectModel={(modelKey) => {

@@ -9,7 +9,7 @@ import {
 
 import { ShimmeringText } from '@/components/animate-ui/primitives/texts/shimmering';
 import type { DocumentRecord } from '@/db/database';
-import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
+import type { DomModelItem, DomPendingImage, ShellScreen } from '@/dom/bridge/types';
 import BlurText from '@/dom/components/BlurText';
 import { BrandMark } from '@/dom/components/BrandMark';
 import GradientASCII from '@/dom/components/GradientASCII';
@@ -32,11 +32,14 @@ interface HomeCanvasProps {
   documents: DocumentRecord[];
   isIndexingDocument: boolean;
   isGenerating: boolean;
+  pendingImage: DomPendingImage | null;
   reducedMotion: boolean;
   onOpenHistory: () => void;
   onNewChat: () => void;
   onNavigate: (screen: ShellScreen) => void;
   onAttachDocument: () => void;
+  onPickImage: () => void;
+  onClearPendingImage: () => void;
   onDictate?: () => string | void | Promise<string | void>;
   onSelectModel?: (modelKey: string) => void;
   onSendPrompt: (text: string, selectedModelId?: string) => void;
@@ -55,11 +58,14 @@ export function HomeCanvas({
   documents,
   isIndexingDocument,
   isGenerating,
+  pendingImage,
   reducedMotion,
   onOpenHistory,
   onNewChat,
   onNavigate,
   onAttachDocument,
+  onPickImage,
+  onClearPendingImage,
   onDictate,
   onSelectModel,
   onSendPrompt,
@@ -93,7 +99,7 @@ export function HomeCanvas({
     {
       key: 'attach',
       name: isIndexingDocument ? 'Indexing doc...' : 'Attach local file',
-      description: 'PDF, TXT, MD, CSV',
+      description: 'PDF, DOCX, XLSX, PPTX, TXT, MD',
       attach: true,
     },
     ...documents.map((doc) => ({
@@ -307,6 +313,7 @@ export function HomeCanvas({
             sources={docSources}
             commands={SLASH_COMMAND_CATALOG}
             busy={isGenerating}
+            pendingImage={pendingImage}
             background="#131317"
             color="#F4F4F5"
             menuBackground="#18181D"
@@ -314,6 +321,14 @@ export function HomeCanvas({
             onAttach={() => {
               onHaptic('tick');
               onAttachDocument();
+            }}
+            onPickImage={() => {
+              onHaptic('tick');
+              onPickImage();
+            }}
+            onClearImage={() => {
+              onHaptic('tick');
+              onClearPendingImage();
             }}
             onDictate={onDictate}
             onSelectModel={(modelKey) => {

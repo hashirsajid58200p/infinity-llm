@@ -39,6 +39,7 @@ export interface MessageRecord {
   model_id: string | null;
   tokens_per_sec: number | null;
   duration_ms?: number | null;
+  image_data_url?: string | null;
   citations?: RagCitation[];
   created_at: number;
 }
@@ -122,6 +123,7 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           model_id TEXT,
           tokens_per_sec REAL,
           duration_ms INTEGER,
+          image_data_url TEXT,
           citations_json TEXT,
           created_at INTEGER NOT NULL,
           FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
@@ -191,6 +193,12 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
         'messages',
         'duration_ms',
         'ALTER TABLE messages ADD COLUMN duration_ms INTEGER;'
+      );
+      await ensureColumnExists(
+        db,
+        'messages',
+        'image_data_url',
+        'ALTER TABLE messages ADD COLUMN image_data_url TEXT;'
       );
       await ensureColumnExists(
         db,
@@ -526,6 +534,7 @@ interface RawMessageRow {
   model_id: string | null;
   tokens_per_sec: number | null;
   duration_ms: number | null;
+  image_data_url: string | null;
   citations_json: string | null;
   created_at: number;
 }
@@ -558,6 +567,7 @@ export async function listMessages(conversationId: string): Promise<MessageRecor
       model_id: row.model_id,
       tokens_per_sec: row.tokens_per_sec,
       duration_ms: row.duration_ms ?? null,
+      image_data_url: row.image_data_url ?? null,
       citations,
       created_at: row.created_at,
     };
@@ -571,7 +581,8 @@ export async function addMessage(
   modelId: string | null = null,
   tokensPerSec: number | null = null,
   citations?: RagCitation[],
-  durationMs: number | null = null
+  durationMs: number | null = null,
+  imageDataUrl: string | null = null
 ): Promise<MessageRecord> {
   const now = Date.now();
   const record: MessageRecord = {
@@ -582,6 +593,7 @@ export async function addMessage(
     model_id: modelId,
     tokens_per_sec: tokensPerSec,
     duration_ms: durationMs,
+    image_data_url: imageDataUrl,
     citations: citations && citations.length > 0 ? citations : undefined,
     created_at: now,
   };
@@ -593,7 +605,7 @@ export async function addMessage(
     return record;
   }
   await db.runAsync(
-    'INSERT INTO messages (id, conversation_id, role, content, model_id, tokens_per_sec, duration_ms, citations_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO messages (id, conversation_id, role, content, model_id, tokens_per_sec, duration_ms, image_data_url, citations_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       record.id,
       record.conversation_id,
@@ -602,6 +614,7 @@ export async function addMessage(
       record.model_id,
       record.tokens_per_sec,
       record.duration_ms ?? null,
+      record.image_data_url ?? null,
       record.citations ? JSON.stringify(record.citations) : null,
       record.created_at,
     ]

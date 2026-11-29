@@ -1,5 +1,13 @@
-import type { RNLlamaOAICompatibleMessage } from 'llama.rn';
 import type { GenerationResult } from '@/services/llmService';
+
+export type RemoteContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export interface RemoteChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | RemoteContentPart[];
+}
 
 export type ExecutionMode = 'local' | 'remote';
 
@@ -247,6 +255,27 @@ function buildProviderHeaders(
   return headers;
 }
 
+function toAnthropicMessageContent(content: string | RemoteContentPart[]) {
+  if (typeof content === 'string') return content;
+  return content.map((part) => {
+    if (part.type === 'text') {
+      return { type: 'text', text: part.text };
+    }
+    const match = part.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) {
+      return { type: 'text', text: '[Image attachment]' };
+    }
+    return {
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: match[1],
+        data: match[2],
+      },
+    };
+  });
+}
+
 class RemoteOpenAiProvider {
   private controller: AbortController | null = null;
 
@@ -284,7 +313,7 @@ class RemoteOpenAiProvider {
 
   async streamReply(
     config: RemoteProviderConfig,
-    messages: RNLlamaOAICompatibleMessage[],
+    messages: RemoteChatMessage[],
     onToken: (accumulatedText: string) => void,
     temperature = 0.7
   ): Promise<GenerationResult> {
@@ -315,13 +344,14 @@ class RemoteOpenAiProvider {
           temperature: Math.min(1, Math.max(0, temperature)),
           system: messages
             .filter((m) => m.role === 'system')
-            .map((m) => m.content)
+            .map((m) => (typeof m.content === 'string' ? m.content : ''))
+            .filter(Boolean)
             .join('\n\n'),
           messages: messages
             .filter((m) => m.role !== 'system')
             .map((m) => ({
               role: m.role === 'assistant' ? 'assistant' : 'user',
-              content: m.content,
+              content: toAnthropicMessageContent(m.content),
             })),
           stream: true,
         }

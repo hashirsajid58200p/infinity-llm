@@ -18,6 +18,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  Image as ImageIcon,
   Mic,
   Paperclip,
   Plus,
@@ -57,10 +58,13 @@ export interface PromptBarProps {
   models?: PromptBarModel[];
   defaultModel?: string;
   busy?: boolean;
+  pendingImage?: { filename: string; dataUrl: string } | null;
   onSend?: (text: string, detail: PromptBarSendDetail) => void;
   onStop?: () => void;
   onSelectModel?: (modelKey: string) => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
+  onPickImage?: () => void;
+  onClearImage?: () => void;
   onDictate?: () => string | void | Promise<string | void>;
   onFocusOrb?: () => void;
   background?: string;
@@ -100,10 +104,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
   models = [],
   defaultModel = '',
   busy = false,
+  pendingImage = null,
   onSend,
   onStop,
   onSelectModel,
   onAttach,
+  onPickImage,
+  onClearImage,
   onDictate,
   onFocusOrb,
   background = '#131317',
@@ -151,7 +158,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [open, query, sources, commands, models]);
 
   const cursor = Math.min(active, Math.max(0, list.length - 1));
-  const canSend = draft.trim().length > 0 || attachments.length > 0;
+  const canSend = draft.trim().length > 0 || attachments.length > 0 || Boolean(pendingImage);
   const armed = busy || canSend;
 
   const focusInput = () => inputRef.current?.focus({ preventScroll: true });
@@ -345,6 +352,31 @@ const PromptBar: React.FC<PromptBarProps> = ({
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
         }}
         onClick={focusInput}>
+        {pendingImage ? (
+          <div className="flex items-center gap-2 self-start rounded-xl border border-white/10 bg-white/[0.06] p-1.5 pr-2">
+            <img
+              src={pendingImage.dataUrl}
+              alt={pendingImage.filename}
+              className="h-9 w-9 rounded-lg object-cover"
+            />
+            <span className="max-w-[150px] truncate text-xs text-[#E4E4E7]">
+              {pendingImage.filename}
+            </span>
+            {onClearImage && (
+              <button
+                type="button"
+                aria-label="Remove image"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearImage();
+                }}
+                className="inline-grid h-6 w-6 place-items-center rounded text-[#A1A1AA] hover:bg-white/10 hover:text-[#F4F4F5]">
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            )}
+          </div>
+        ) : null}
+
         {attachments.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {attachments.map((file, i) => (
@@ -425,6 +457,17 @@ const PromptBar: React.FC<PromptBarProps> = ({
           ) : null}
 
           <span className="flex-1" />
+
+          {onPickImage ? (
+            <button
+              type="button"
+              className="inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]"
+              aria-label="Attach image for vision"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onPickImage}>
+              <ImageIcon className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          ) : null}
 
           {onDictate ? (
             <button

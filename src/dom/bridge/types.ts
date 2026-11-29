@@ -40,6 +40,12 @@ export interface DomDeviceStats {
   reducedMotion: boolean;
 }
 
+export interface DomPendingImage {
+  id: string;
+  filename: string;
+  dataUrl: string;
+}
+
 /**
  * Snapshot passed from Native layer -> single Expo `"use dom"` WebView shell.
  * Kept JSON-serializable so Expo DOM prop diffs remain lightweight.
@@ -68,6 +74,7 @@ export interface NativeToDomState {
   isGenerating: boolean;
   streamingText: string;
   streamingThinking: string;
+  pendingImage: DomPendingImage | null;
   chatError: string | null;
   device: DomDeviceStats;
 }
@@ -78,6 +85,8 @@ export interface NativeToDomState {
 export interface DomActions {
   onNavigate: (screen: ShellScreen) => Promise<void>;
   onSendMessage: (prompt: string) => Promise<void>;
+  onPickImage: () => Promise<void>;
+  onClearPendingImage: () => Promise<void>;
   onEditMessageAndResend: (messageId: string, newContent: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   onRegenerateLast: () => Promise<void>;

@@ -21,12 +21,14 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { computeInferenceProfile, evaluateModelFit } from '@/services/deviceProfile';
 import { exportConversationFile, type ExportFormat } from '@/services/exportService';
 import { HapticsService } from '@/services/haptics';
+import { type ChatImageAttachment, pickImageAttachment } from '@/services/imageAttachment';
 import { llmService } from '@/services/llmService';
 import { formatMemoriesForPrompt, type MemoryScope } from '@/services/memoryService';
 import { getAvailableDiskSpaceBytes } from '@/services/modelManager';
 import {
   type ExecutionMode,
   getProviderPreset,
+  type RemoteChatMessage,
   remoteProvider,
   type RemoteProviderConfig,
   type RemoteProviderId,
@@ -132,6 +134,7 @@ export default function RootAppScreen() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [streamingThinking, setStreamingThinking] = useState('');
+  const [pendingImage, setPendingImage] = useState<ChatImageAttachment | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
 
   const lastFlushRef = useRef(0);
@@ -264,12 +267,28 @@ export default function RootAppScreen() {
         .filter(Boolean)
         .join('\n\n');
 
-      const promptMessages: RNLlamaOAICompatibleMessage[] = [
+      const windowSlice = history.slice(-historyWindow);
+      const localPromptMessages: RNLlamaOAICompatibleMessage[] = [
         { role: 'system', content: combinedSystem },
-        ...history.slice(-historyWindow).map((m) => ({
+        ...windowSlice.map((m) => ({
           role: m.role,
           content: m.content,
         })),
+      ];
+      const remotePromptMessages: RemoteChatMessage[] = [
+        { role: 'system', content: combinedSystem },
+        ...windowSlice.map((m): RemoteChatMessage => {
+          if (m.image_data_url && m.role === 'user') {
+            return {
+              role: 'user',
+              content: [
+                { type: 'text', text: m.content || 'Describe this image.' },
+                { type: 'image_url', image_url: { url: m.image_data_url } },
+              ],
+            };
+          }
+          return { role: m.role, content: m.content };
+        }),
       ];
 
       const startedAt = Date.now();
@@ -284,8 +303,8 @@ export default function RootAppScreen() {
         };
 
         const result = isRemote
-          ? await remoteProvider.streamReply(remoteConfig, promptMessages, onToken, temperature)
-          : await llmService.generateReply(promptMessages, onToken, temperature);
+          ? await remoteProvider.streamReply(remoteConfig, remotePromptMessages, onToken, temperature)
+          : await llmService.generateReply(localPromptMessages, onToken, temperature);
 
         const durationMs = Date.now() - startedAt;
         const assistantMsg = await addMessage(
@@ -311,21 +330,63 @@ export default function RootAppScreen() {
     [activeWorkspaceId, memories, remoteConfig, retrieveRagForQuery, workspaces]
   );
 
+  const handlePickImage = useCallback(async () => {
+    try {
+      const picked = await pickImageAttachment();
+      if (picked) {
+        setPendingImage(picked);
+        HapticsService.stamp();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to attach image.';
+      Alert.alert('Image Error', message);
+    }
+  }, []);
+
+  const handleClearPendingImage = useCallback(async () => {
+    setPendingImage(null);
+  }, []);
+
   const handleSendMessage = useCallback(
     async (prompt: string) => {
       const trimmed = prompt.trim();
-      if (!trimmed || isGenerating) return;
+      const attachedImage = pendingImage;
+      if ((!trimmed && !attachedImage) || isGenerating) return;
 
       const engine = validateActiveEngine();
       if (!engine) return;
 
+      if (attachedImage && !engine.isRemote) {
+        Alert.alert(
+          'Vision Provider Required',
+          'On-device text GGUF models do not support images yet. Switch to a Vision cloud/LAN provider (OpenAI, Gemini, Claude, OpenRouter, or Ollama LLaVA) in Providers, or remove the image.',
+          [
+            { text: 'Open Providers', onPress: () => setActiveScreen('models') },
+            { text: 'OK', style: 'cancel' },
+          ]
+        );
+        return;
+      }
+
+      const effectiveText = trimmed || 'Analyze this image.';
       const convId = activeConversationId ?? (await startNewConversation()).id;
-      const userMsg = await addMessage(convId, 'user', trimmed, engine.activeModelTag);
+      const userMsg = await addMessage(
+        convId,
+        'user',
+        effectiveText,
+        engine.activeModelTag,
+        null,
+        undefined,
+        null,
+        attachedImage?.dataUrl ?? null
+      );
+      setPendingImage(null);
       const updatedHistory = [...messages, userMsg];
       setMessages(updatedHistory);
 
       if (messages.length === 0) {
-        const autoTitle = trimmed.length > 36 ? `${trimmed.slice(0, 36)}...` : trimmed;
+        const autoTitle =
+          effectiveText.length > 36 ? `${effectiveText.slice(0, 36)}...` : effectiveText;
         await updateConversationTitle(convId, autoTitle);
         await refreshConversations();
       }
@@ -333,7 +394,7 @@ export default function RootAppScreen() {
       await executeCompletion(
         convId,
         updatedHistory,
-        trimmed,
+        effectiveText,
         engine.isRemote,
         engine.activeModelTag
       );
@@ -343,6 +404,7 @@ export default function RootAppScreen() {
       executeCompletion,
       isGenerating,
       messages,
+      pendingImage,
       refreshConversations,
       startNewConversation,
       validateActiveEngine,
@@ -776,10 +838,21 @@ export default function RootAppScreen() {
           isGenerating={isGenerating}
           streamingText={streamingText}
           streamingThinking={streamingThinking}
+          pendingImage={
+            pendingImage
+              ? {
+                  id: pendingImage.id,
+                  filename: pendingImage.filename,
+                  dataUrl: pendingImage.dataUrl,
+                }
+              : null
+          }
           chatError={chatError}
           device={deviceStats}
           onNavigate={handleNavigate}
           onSendMessage={handleSendMessage}
+          onPickImage={handlePickImage}
+          onClearPendingImage={handleClearPendingImage}
           onEditMessageAndResend={handleEditMessageAndResend}
           onDeleteMessage={handleDeleteMessage}
           onRegenerateLast={handleRegenerateLast}

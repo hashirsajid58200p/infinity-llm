@@ -43,7 +43,8 @@ flowchart TB
    - Curated models (`SmolLM2 360M`, `Llama 3.2 1B`, `SmolLM2 1.7B`, `Qwen 2.5 1.5B`, `All-MiniLM-L6-v2` 25 MB embedder) with RAM fit badges, pause/resume downloads, and SHA-256 checks.
 3. **AnythingLLM-Style Workspaces & On-Device RAG**
    - **Chat vs Query Mode:** Switch between open chat with RAG context (`Chat`) and strict document-grounded answers with threshold enforcement (`Query`).
-   - **Multi-Source Ingestion:** Local files (`.txt`, `.md`, `.csv`, `.json`, `.pdf` incl. FlateDecode via `fflate`), **Web URL scraping**, and **Quick Notes**.
+   - **Multi-Source Ingestion:** Local files (`.pdf` incl. FlateDecode, `.docx`, `.xlsx`, `.pptx`, `.txt`, `.md`, `.csv`, `.json`), **Web URL scraping**, and **Quick Notes**.
+   - **Image Vision Chat:** Attach images directly in `PromptBar` with thumbnail previews for Vision cloud/LAN providers (OpenAI, Gemini, Claude, OpenRouter, Ollama LLaVA).
    - **Doc Pinning & Chunk Preview:** Toggle individual documents on/off in RAG context and inspect indexed chunks directly in the drawer.
    - **Tuning Controls:** Per-workspace System Prompt, `Temperature`, `RAG top-K`, `Min similarity`, and `History turns` sliders.
 4. **Persistent Memory, Thread Search, Slash Commands & Dual Export**
@@ -59,7 +60,7 @@ flowchart TB
 ```bash
 npm install
 npm run tsc          # TypeScript strict check
-npm test             # Jest unit suite (8 suites, 28 tests)
+npm test             # Jest unit suite (8 suites, 29 tests)
 npm run prebuild:android
 npm run android:debug
 ```

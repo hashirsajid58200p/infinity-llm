@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from 'fflate';
 import {
   formatConversationAsJson,
   formatConversationAsMarkdown,
@@ -7,7 +8,9 @@ import {
   parseHfRepoGgufFiles,
   parseHfSearchResults,
 } from '@/services/hfSearch';
+import { bytesToBase64 } from '@/services/imageAttachment';
 import {
+  extractOfficeXmlText,
   extractTextFromHtml,
   parseRawNoteDocument,
 } from '@/services/rag/documentParser';
@@ -117,5 +120,31 @@ describe('Day 2 & Day 3 Features', () => {
     const parsed = JSON.parse(json) as { workspace: string; messages: unknown[] };
     expect(parsed.workspace).toBe('Work');
     expect(parsed.messages).toEqual([]);
+  });
+
+  it('extracts text from DOCX, XLSX, and PPTX ZIP archives and encodes image bytes to base64', () => {
+    const docxBytes = zipSync({
+      'word/document.xml': strToU8(
+        '<w:document><w:body><w:p><w:r><w:t>Infinity DOCX Spec</w:t></w:r></w:p><w:p><w:r><w:t>Offline RAG Ready</w:t></w:r></w:p></w:body></w:document>'
+      ),
+    });
+    expect(extractOfficeXmlText(docxBytes, 'docx')).toBe('Infinity DOCX Spec\nOffline RAG Ready');
+
+    const xlsxBytes = zipSync({
+      'xl/sharedStrings.xml': strToU8('<sst><si><t>Metric</t></si><si><t>Score</t></si></sst>'),
+      'xl/worksheets/sheet1.xml': strToU8(
+        '<worksheet><sheetData><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row><row><c><v>98.5</v></c></row></sheetData></worksheet>'
+      ),
+    });
+    const xlsxText = extractOfficeXmlText(xlsxBytes, 'xlsx');
+    expect(xlsxText).toContain('Metric | Score');
+    expect(xlsxText).toContain('98.5');
+
+    const pptxBytes = zipSync({
+      'ppt/slides/slide1.xml': strToU8('<p:sld><a:t>Slide One Title</a:t><a:t>Details</a:t></p:sld>'),
+    });
+    expect(extractOfficeXmlText(pptxBytes, 'pptx')).toContain('[Slide 1]\nSlide One Title Details');
+
+    expect(bytesToBase64(new Uint8Array([72, 105, 33]))).toBe('SGkh');
   });
 });

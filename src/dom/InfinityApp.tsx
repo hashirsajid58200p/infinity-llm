@@ -39,10 +39,13 @@ export default function InfinityApp({
   isGenerating,
   streamingText,
   streamingThinking,
+  pendingImage,
   chatError,
   device,
   onNavigate,
   onSendMessage,
+  onPickImage,
+  onClearPendingImage,
   onEditMessageAndResend,
   onDeleteMessage,
   onRegenerateLast,
@@ -305,6 +308,7 @@ export default function InfinityApp({
           documents={documents}
           isIndexingDocument={isIndexingDocument}
           isGenerating={isGenerating}
+          pendingImage={pendingImage}
           reducedMotion={device.reducedMotion}
           onOpenHistory={() => setHistoryOpen(true)}
           onNewChat={() => {
@@ -316,6 +320,12 @@ export default function InfinityApp({
           }}
           onAttachDocument={() => {
             void onAttachDocument();
+          }}
+          onPickImage={() => {
+            void onPickImage();
+          }}
+          onClearPendingImage={() => {
+            void onClearPendingImage();
           }}
           onDictate={handleDictate}
           onSelectModel={(modelKey) => {
@@ -369,6 +379,7 @@ export default function InfinityApp({
           isGenerating={isGenerating}
           streamingText={streamingText}
           streamingThinking={streamingThinking}
+          pendingImage={pendingImage}
           chatError={chatError}
           reducedMotion={device.reducedMotion}
           onNavigate={(screen) => {
@@ -381,6 +392,12 @@ export default function InfinityApp({
           }}
           onAttachDocument={() => {
             void onAttachDocument();
+          }}
+          onPickImage={() => {
+            void onPickImage();
+          }}
+          onClearPendingImage={() => {
+            void onClearPendingImage();
           }}
           onDictate={handleDictate}
           onExportConversation={(fmt) => {

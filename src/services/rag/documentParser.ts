@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import { inflateSync, unzlibSync } from 'fflate';
+import { inflateSync, strFromU8, unzlibSync, unzipSync } from 'fflate';
 
 export interface ParsedLocalDocument {
   filename: string;
@@ -107,9 +107,133 @@ export function extractReadablePdfText(bytes: Uint8Array): string {
   return chunks.join(' ').replace(/\s{2,}/g, ' ').trim();
 }
 
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
+}
+
+function collectXmlTagText(xml: string, tagName: string): string[] {
+  const regex = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'g');
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(xml)) !== null) {
+    const clean = decodeXmlEntities(m[1]).trim();
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Pure-JS OOXML extractor for .docx, .xlsx, and .pptx archives via fflate unzipSync.
+ */
+export function extractOfficeXmlText(bytes: Uint8Array, ext: string): string {
+  const files = unzipSync(bytes);
+  const lowerExt = ext.toLowerCase();
+
+  if (lowerExt === 'docx') {
+    const targets = Object.keys(files)
+      .filter((k) => /^word\/(document|header\d*|footer\d*)\.xml$/i.test(k))
+      .sort((a, b) => (a === 'word/document.xml' ? -1 : b === 'word/document.xml' ? 1 : a.localeCompare(b)));
+
+    const paragraphs: string[] = [];
+    for (const key of targets) {
+      const xml = strFromU8(files[key]);
+      const pBlocks = xml.split(/<\/w:p>/i);
+      for (const block of pBlocks) {
+        const runs = collectXmlTagText(block, 'w:t');
+        if (runs.length > 0) paragraphs.push(runs.join(''));
+      }
+    }
+    return paragraphs.join('\n').trim();
+  }
+
+  if (lowerExt === 'xlsx') {
+    const sharedXml = files['xl/sharedStrings.xml'] ? strFromU8(files['xl/sharedStrings.xml']) : '';
+    const sharedStrings = sharedXml
+      ? sharedXml.split(/<\/si>/i).map((si) => collectXmlTagText(si, 't').join(''))
+      : [];
+
+    const sheetKeys = Object.keys(files)
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .sort((a, b) => {
+        const na = Number(a.match(/sheet(\d+)/i)?.[1] ?? 0);
+        const nb = Number(b.match(/sheet(\d+)/i)?.[1] ?? 0);
+        return na - nb;
+      });
+
+    const lines: string[] = [];
+    for (const key of sheetKeys) {
+      const sheetName = key.split('/').pop()?.replace(/\.xml$/i, '') ?? 'sheet';
+      const xml = strFromU8(files[key]);
+      const rows = xml.split(/<\/row>/i);
+      const sheetRows: string[] = [];
+      for (const rowXml of rows) {
+        const cells: string[] = [];
+        const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+        let cm: RegExpExecArray | null;
+        while ((cm = cellRegex.exec(rowXml)) !== null) {
+          const attrs = cm[1];
+          const inner = cm[2];
+          if (/\bt=["']s["']/i.test(attrs)) {
+            const idxMatch = inner.match(/<v>(\d+)<\/v>/i);
+            const idx = idxMatch ? Number(idxMatch[1]) : -1;
+            const val = idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : '';
+            if (val.trim()) cells.push(val.trim());
+          } else {
+            const inline = collectXmlTagText(inner, 't').join(' ').trim();
+            const rawVal = inner.match(/<v>([^<]+)<\/v>/i)?.[1]?.trim() ?? '';
+            const val = inline || decodeXmlEntities(rawVal);
+            if (val) cells.push(val);
+          }
+        }
+        if (cells.length > 0) sheetRows.push(cells.join(' | '));
+      }
+      if (sheetRows.length > 0) {
+        lines.push(`[${sheetName}]\n${sheetRows.join('\n')}`);
+      }
+    }
+    return lines.join('\n\n').trim();
+  }
+
+  if (lowerExt === 'pptx') {
+    const slideKeys = Object.keys(files)
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => {
+        const na = Number(a.match(/slide(\d+)/i)?.[1] ?? 0);
+        const nb = Number(b.match(/slide(\d+)/i)?.[1] ?? 0);
+        return na - nb;
+      });
+
+    const slides: string[] = [];
+    for (const key of slideKeys) {
+      const num = key.match(/slide(\d+)/i)?.[1] ?? '?';
+      const xml = strFromU8(files[key]);
+      const texts = collectXmlTagText(xml, 'a:t');
+      if (texts.length > 0) {
+        slides.push(`[Slide ${num}]\n${texts.join(' ')}`);
+      }
+    }
+    return slides.join('\n\n').trim();
+  }
+
+  return '';
+}
+
 export async function pickAndParseLocalDocument(): Promise<ParsedLocalDocument | null> {
   const picked = await DocumentPicker.getDocumentAsync({
-    type: ['text/*', 'application/pdf', 'application/json'],
+    type: [
+      'text/*',
+      'application/pdf',
+      'application/json',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ],
     copyToCacheDirectory: true,
     multiple: false,
   });
@@ -128,8 +252,14 @@ export async function pickAndParseLocalDocument(): Promise<ParsedLocalDocument |
     text = extractReadablePdfText(bytes);
     if (text.length < 20) {
       throw new Error(
-        'Could not extract text from this PDF (it may be scanned/image-only). Try a text-based PDF, .txt, or .md file.'
+        'Could not extract text from this PDF (it may be scanned/image-only). Try a text-based PDF, .docx, .txt, or .md file.'
       );
+    }
+  } else if (ext === 'docx' || ext === 'xlsx' || ext === 'pptx') {
+    const bytes = await file.bytes();
+    text = extractOfficeXmlText(bytes, ext);
+    if (text.length < 5) {
+      throw new Error(`Could not extract readable text from "${asset.name}".`);
     }
   } else if (TEXT_EXTENSIONS.has(ext) || asset.mimeType?.startsWith('text/')) {
     text = await file.text();
