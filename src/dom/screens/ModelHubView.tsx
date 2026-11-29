@@ -125,6 +125,22 @@ export function ModelHubView({
   const [customUrl, setCustomUrl] = useState('');
   const [customName, setCustomName] = useState('');
 
+  const runHfSearch = async () => {
+    if (hfSearching || !hfQuery.trim()) return;
+    setHfError(null);
+    setHfRepoFiles(null);
+    setHfSearching(true);
+    try {
+      const hits = await searchHuggingFaceGguf(hfQuery);
+      setHfHits(hits);
+      if (hits.length === 0) setHfError('No matching GGUF repos found.');
+    } catch (err) {
+      setHfError(err instanceof Error ? err.message : 'Search failed.');
+    } finally {
+      setHfSearching(false);
+    }
+  };
+
   const editingPreset = useMemo(() => getProviderPreset(editingProvider), [editingProvider]);
   const activePreset = useMemo(() => getProviderPreset(activeProviderId), [activeProviderId]);
   const activeLocalModel = models.find((m) => m.id === activeModelId) ?? null;
@@ -757,25 +773,18 @@ export function ModelHubView({
                   placeholder="e.g. Qwen2.5-0.5B or Gemma-3"
                   value={hfQuery}
                   onChange={(e) => setHfQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void runHfSearch();
+                    }
+                  }}
                   className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
                 />
                 <button
                   type="button"
                   disabled={hfSearching || !hfQuery.trim()}
-                  onClick={async () => {
-                    setHfError(null);
-                    setHfRepoFiles(null);
-                    setHfSearching(true);
-                    try {
-                      const hits = await searchHuggingFaceGguf(hfQuery);
-                      setHfHits(hits);
-                      if (hits.length === 0) setHfError('No matching GGUF repos found.');
-                    } catch (err) {
-                      setHfError(err instanceof Error ? err.message : 'Search failed.');
-                    } finally {
-                      setHfSearching(false);
-                    }
-                  }}
+                  onClick={() => void runHfSearch()}
                   className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
                   <Search className="h-3.5 w-3.5" strokeWidth={2} />
                   {hfSearching ? '...' : 'Go'}
