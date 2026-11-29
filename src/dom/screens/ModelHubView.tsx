@@ -13,6 +13,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +31,12 @@ import type { DomDeviceStats, DomModelItem, ShellScreen } from '@/dom/bridge/typ
 import { ProviderBadge } from '@/dom/components/ProviderBadge';
 import SpotlightCard from '@/dom/components/SpotlightCard';
 import { ConfirmDialog } from '@/dom/overlays/ConfirmDialog';
+import {
+  type HfGgufFile,
+  type HfModelHit,
+  listHfRepoGgufFiles,
+  searchHuggingFaceGguf,
+} from '@/services/hfSearch';
 import {
   getProviderPreset,
   PROVIDER_PRESETS,
@@ -107,6 +114,14 @@ export function ModelHubView({
   const [deleteTarget, setDeleteTarget] = useState<DomModelItem | null>(null);
   const [riskyLoadTarget, setRiskyLoadTarget] = useState<DomModelItem | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importTab, setImportTab] = useState<'search' | 'url'>('search');
+  const [hfQuery, setHfQuery] = useState('');
+  const [hfSearching, setHfSearching] = useState(false);
+  const [hfHits, setHfHits] = useState<HfModelHit[]>([]);
+  const [hfRepoFiles, setHfRepoFiles] = useState<{ repoId: string; files: HfGgufFile[] } | null>(
+    null
+  );
+  const [hfError, setHfError] = useState<string | null>(null);
   const [customUrl, setCustomUrl] = useState('');
   const [customName, setCustomName] = useState('');
 
@@ -701,56 +716,190 @@ export function ModelHubView({
         }}
       />
 
-      {/* Custom Hugging Face GGUF Import */}
+      {/* Custom Hugging Face GGUF Search & Import */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="max-w-[360px] rounded-2xl border border-white/15 bg-[#0D0D10] p-5 text-[#F4F4F5]">
+        <DialogContent className="max-w-[380px] rounded-2xl border border-white/15 bg-[#0D0D10] p-5 text-[#F4F4F5]">
           <DialogHeader className="text-left">
             <DialogTitle className="text-base font-semibold text-[#F4F4F5]">
-              Import Hugging Face GGUF
+              Add Hugging Face GGUF
             </DialogTitle>
             <DialogDescription className="text-xs text-[#A1A1AA]">
-              Paste a direct HTTPS link ending in <code className="text-[#F4F4F5]">.gguf</code>.
+              Search public GGUF repos or paste a direct HTTPS <code className="text-[#F4F4F5]">.gguf</code> link.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="mt-2 flex flex-col gap-2.5">
-            <input
-              type="text"
-              placeholder="Display name (e.g. Qwen 0.5B)"
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
-            />
-            <input
-              type="url"
-              placeholder="https://huggingface.co/.../resolve/main/model.gguf"
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-              className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
-            />
+          <div className="mt-2 grid grid-cols-2 rounded-xl border border-white/10 bg-[#16161B] p-0.5 text-xs">
+            {(
+              [
+                { id: 'search', label: 'Search HF' },
+                { id: 'url', label: 'Direct URL' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setImportTab(item.id)}
+                className={`min-h-8 rounded-lg font-medium transition-colors ${
+                  importTab === item.id
+                    ? 'bg-[#F4F4F5] text-[#050507]'
+                    : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                }`}>
+                {item.label}
+              </button>
+            ))}
           </div>
 
-          <DialogFooter className="mt-3 flex-row justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setImportOpen(false)}
-              className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3.5 text-xs font-medium text-[#A1A1AA]">
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!customUrl.trim()}
-              onClick={() => {
-                onHaptic('stamp');
-                onImportCustomModel(customUrl, customName);
-                setCustomUrl('');
-                setCustomName('');
-                setImportOpen(false);
-              }}
-              className="min-h-10 rounded-xl bg-[#F4F4F5] px-3.5 text-xs font-semibold text-[#050507] disabled:opacity-40">
-              Add model
-            </button>
-          </DialogFooter>
+          {importTab === 'search' ? (
+            <div className="mt-2 flex flex-col gap-2.5">
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  placeholder="e.g. Qwen2.5-0.5B or Gemma-3"
+                  value={hfQuery}
+                  onChange={(e) => setHfQuery(e.target.value)}
+                  className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
+                />
+                <button
+                  type="button"
+                  disabled={hfSearching || !hfQuery.trim()}
+                  onClick={async () => {
+                    setHfError(null);
+                    setHfRepoFiles(null);
+                    setHfSearching(true);
+                    try {
+                      const hits = await searchHuggingFaceGguf(hfQuery);
+                      setHfHits(hits);
+                      if (hits.length === 0) setHfError('No matching GGUF repos found.');
+                    } catch (err) {
+                      setHfError(err instanceof Error ? err.message : 'Search failed.');
+                    } finally {
+                      setHfSearching(false);
+                    }
+                  }}
+                  className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
+                  <Search className="h-3.5 w-3.5" strokeWidth={2} />
+                  {hfSearching ? '...' : 'Go'}
+                </button>
+              </div>
+
+              {hfError && <div className="text-[11px] text-red-400">{hfError}</div>}
+
+              {hfRepoFiles ? (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+                  <button
+                    type="button"
+                    onClick={() => setHfRepoFiles(null)}
+                    className="self-start text-[11px] text-[#A1A1AA] hover:text-[#F4F4F5]">
+                    ← Back to repos
+                  </button>
+                  {hfRepoFiles.files.length === 0 ? (
+                    <div className="text-xs text-[#71717A]">No .gguf files in main branch.</div>
+                  ) : (
+                    hfRepoFiles.files.map((file) => (
+                      <button
+                        key={file.downloadUrl}
+                        type="button"
+                        onClick={() => {
+                          onHaptic('stamp');
+                          onImportCustomModel(
+                            file.downloadUrl,
+                            `${hfRepoFiles.repoId.split('/').pop()} (${file.quantLabel})`
+                          );
+                          setImportOpen(false);
+                        }}
+                        className="flex items-center justify-between rounded-xl border border-white/10 bg-[#16161B] px-3 py-2 text-left hover:border-white/25">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-[#F4F4F5]">
+                            {file.filename}
+                          </div>
+                          <div className="tabular-nums text-[10px] text-[#71717A]">
+                            {file.quantLabel} · {file.sizeBytes > 0 ? formatBytes(file.sizeBytes) : 'GGUF'}
+                          </div>
+                        </div>
+                        <span className="ml-2 shrink-0 text-[11px] font-medium text-[#E4E4E7]">
+                          Add
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : (
+                hfHits.length > 0 && (
+                  <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+                    {hfHits.map((hit) => (
+                      <button
+                        key={hit.id}
+                        type="button"
+                        onClick={async () => {
+                          setHfError(null);
+                          setHfSearching(true);
+                          try {
+                            const files = await listHfRepoGgufFiles(hit.id);
+                            setHfRepoFiles({ repoId: hit.id, files });
+                          } catch (err) {
+                            setHfError(err instanceof Error ? err.message : 'Failed to load files.');
+                          } finally {
+                            setHfSearching(false);
+                          }
+                        }}
+                        className="flex items-center justify-between rounded-xl border border-white/10 bg-[#16161B] px-3 py-2 text-left hover:border-white/25">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-[#F4F4F5]">
+                            {hit.id}
+                          </div>
+                          <div className="tabular-nums text-[10px] text-[#71717A]">
+                            {hit.downloads.toLocaleString()} downloads · ♥ {hit.likes}
+                          </div>
+                        </div>
+                        <span className="ml-2 shrink-0 text-[11px] text-[#A1A1AA]">Files →</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="mt-2 flex flex-col gap-2.5">
+                <input
+                  type="text"
+                  placeholder="Display name (e.g. Qwen 0.5B)"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
+                />
+                <input
+                  type="url"
+                  placeholder="https://huggingface.co/.../resolve/main/model.gguf"
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
+                />
+              </div>
+
+              <DialogFooter className="mt-3 flex-row justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="min-h-10 rounded-xl border border-white/10 bg-[#16161B] px-3.5 text-xs font-medium text-[#A1A1AA]">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!customUrl.trim()}
+                  onClick={() => {
+                    onHaptic('stamp');
+                    onImportCustomModel(customUrl, customName);
+                    setCustomUrl('');
+                    setCustomName('');
+                    setImportOpen(false);
+                  }}
+                  className="min-h-10 rounded-xl bg-[#F4F4F5] px-3.5 text-xs font-semibold text-[#050507] disabled:opacity-40">
+                  Add model
+                </button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>

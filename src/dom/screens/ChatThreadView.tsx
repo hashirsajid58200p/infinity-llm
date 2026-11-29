@@ -25,6 +25,7 @@ import LatticeLoader from '@/dom/components/LatticeLoader';
 import { MarkdownBody } from '@/dom/components/MarkdownBody';
 import PromptBar, { type PromptBarModel, type PromptBarSource } from '@/dom/components/PromptBar';
 import ThoughtLine from '@/dom/components/ThoughtLine';
+import type { ExportFormat } from '@/services/exportService';
 import type { RagCitation } from '@/services/rag/vectorSearch';
 import {
   getProviderPreset,
@@ -59,7 +60,7 @@ interface ChatThreadViewProps {
   onNewChat: () => void;
   onAttachDocument: () => void;
   onDictate?: () => string | void | Promise<string | void>;
-  onExportConversation: () => void;
+  onExportConversation: (format?: ExportFormat) => void;
   onToggleRag: (enabled: boolean) => void;
   onSelectModel?: (modelKey: string) => void;
   onSendPrompt: (text: string, selectedModelId?: string) => void;
@@ -210,6 +211,7 @@ export function ChatThreadView({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const activeModel = models.find((m) => m.id === activeModelId) ?? null;
   const chatModels = models.filter((m) => m.role !== 'embedding');
   const remotePreset = getProviderPreset(remoteConfig.providerId ?? 'ollama');
@@ -381,16 +383,40 @@ export function ChatThreadView({
             </button>
           )}
           {messages.length > 0 && (
-            <button
-              type="button"
-              aria-label="Export conversation"
-              onClick={() => {
-                onHaptic('tick');
-                onExportConversation();
-              }}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#E4E4E7] transition-colors hover:bg-white/[0.06]">
-              <Share2 className="h-4 w-4" strokeWidth={1.65} />
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Export conversation"
+                onClick={() => {
+                  onHaptic('tick');
+                  setExportMenuOpen((v) => !v);
+                }}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#E4E4E7] transition-colors hover:bg-white/[0.06]">
+                <Share2 className="h-4 w-4" strokeWidth={1.65} />
+              </button>
+              {exportMenuOpen && (
+                <div className="absolute right-0 top-11 z-40 flex min-w-[152px] flex-col rounded-xl border border-white/15 bg-[#121216] p-1 shadow-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onExportConversation('md');
+                    }}
+                    className="min-h-9 rounded-lg px-2.5 text-left text-xs text-[#F4F4F5] hover:bg-white/10">
+                    Export Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onExportConversation('json');
+                    }}
+                    className="min-h-9 rounded-lg px-2.5 text-left text-xs text-[#E4E4E7] hover:bg-white/10">
+                    Export JSON (.json)
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           <button
             type="button"

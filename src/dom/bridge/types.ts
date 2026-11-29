@@ -7,6 +7,7 @@ import type {
   WorkspaceRecord,
 } from '@/db/database';
 import type { ModelFitStatus } from '@/services/deviceProfile';
+import type { ExportFormat } from '@/services/exportService';
 import type { MemoryItem, MemoryScope } from '@/services/memoryService';
 import type { StoredChunkRow } from '@/services/rag/vectorSearch';
 import type { ExecutionMode, RemoteProviderConfig, RemoteProviderId } from '@/services/remoteProvider';
@@ -87,7 +88,7 @@ export interface DomActions {
   onClearConversation: () => Promise<void>;
   onDeleteConversation: (conversationId: string) => Promise<void>;
   onRenameConversation: (conversationId: string, title: string) => Promise<void>;
-  onExportConversation: () => Promise<void>;
+  onExportConversation: (format?: ExportFormat) => Promise<void>;
   onSelectWorkspace: (workspaceId: string) => Promise<void>;
   onCreateWorkspace: (name: string, systemPrompt?: string) => Promise<void>;
   onUpdateWorkspacePrompt: (workspaceId: string, systemPrompt: string) => Promise<void>;

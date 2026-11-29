@@ -12,9 +12,11 @@ import {
   Pin,
   PinOff,
   Plus,
+  Search,
   SlidersHorizontal,
   StickyNote,
   Trash2,
+  X,
 } from 'lucide-react';
 
 import {
@@ -123,6 +125,7 @@ export function HistorySheet({
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [previewChunks, setPreviewChunks] = useState<StoredChunkRow[]>([]);
   const [loadingChunks, setLoadingChunks] = useState(false);
+  const [threadQuery, setThreadQuery] = useState('');
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
@@ -425,7 +428,38 @@ export function HistorySheet({
         <div className="flex-1 overflow-y-auto px-4 py-3 pb-[var(--safe-bottom)]">
           {drawerTab === 'threads' && (
             <div className="flex flex-col gap-2">
-              {conversations.map((conv) => {
+              {conversations.length > 1 && (
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717A]"
+                    strokeWidth={1.65}
+                  />
+                  <input
+                    type="text"
+                    value={threadQuery}
+                    onChange={(e) => setThreadQuery(e.target.value)}
+                    placeholder="Search threads..."
+                    className="min-h-9 w-full rounded-xl border border-white/10 bg-[#16161B] pl-8 pr-8 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
+                  />
+                  {threadQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => setThreadQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#F4F4F5]">
+                      <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {conversations
+                .filter((c) =>
+                  !threadQuery.trim()
+                    ? true
+                    : c.title.toLowerCase().includes(threadQuery.trim().toLowerCase())
+                )
+                .map((conv) => {
                 const isActive = conv.id === activeConversationId;
                 const isRenaming = renamingId === conv.id;
                 return (

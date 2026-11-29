@@ -19,7 +19,7 @@ import InfinityApp from '@/dom/InfinityApp';
 import type { DomModelItem, ShellScreen } from '@/dom/bridge/types';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { computeInferenceProfile, evaluateModelFit } from '@/services/deviceProfile';
-import { exportConversationMarkdown } from '@/services/exportService';
+import { exportConversationFile, type ExportFormat } from '@/services/exportService';
 import { HapticsService } from '@/services/haptics';
 import { llmService } from '@/services/llmService';
 import { formatMemoriesForPrompt, type MemoryScope } from '@/services/memoryService';
@@ -454,21 +454,24 @@ export default function RootAppScreen() {
     [renameConversation]
   );
 
-  const handleExportConversation = useCallback(async () => {
-    if (messages.length === 0) {
-      Alert.alert('Nothing to Export', 'Send at least one message in this thread first.');
-      return;
-    }
-    const conv = conversations.find((c) => c.id === activeConversationId) ?? null;
-    const ws = workspaces.find((w) => w.id === activeWorkspaceId);
-    try {
-      await exportConversationMarkdown(conv, messages, ws?.name ?? 'Personal');
-      HapticsService.stamp();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Export failed.';
-      Alert.alert('Export Error', message);
-    }
-  }, [activeConversationId, activeWorkspaceId, conversations, messages, workspaces]);
+  const handleExportConversation = useCallback(
+    async (format: ExportFormat = 'md') => {
+      if (messages.length === 0) {
+        Alert.alert('Nothing to Export', 'Send at least one message in this thread first.');
+        return;
+      }
+      const conv = conversations.find((c) => c.id === activeConversationId) ?? null;
+      const ws = workspaces.find((w) => w.id === activeWorkspaceId);
+      try {
+        await exportConversationFile(conv, messages, ws?.name ?? 'Personal', format);
+        HapticsService.stamp();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Export failed.';
+        Alert.alert('Export Error', message);
+      }
+    },
+    [activeConversationId, activeWorkspaceId, conversations, messages, workspaces]
+  );
 
   const handleSelectWorkspace = useCallback(
     async (workspaceId: string) => {

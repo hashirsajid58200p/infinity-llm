@@ -201,7 +201,7 @@ export default function InfinityApp({
         await onNavigate('orb');
         return;
       case 'export':
-        await onExportConversation();
+        await onExportConversation(cmd.format);
         return;
       case 'rag':
         await onToggleRag(cmd.enabled);
@@ -383,8 +383,8 @@ export default function InfinityApp({
             void onAttachDocument();
           }}
           onDictate={handleDictate}
-          onExportConversation={() => {
-            void onExportConversation();
+          onExportConversation={(fmt) => {
+            void onExportConversation(fmt);
           }}
           onToggleRag={(enabled) => {
             void onToggleRag(enabled);

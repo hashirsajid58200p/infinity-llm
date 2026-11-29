@@ -59,18 +59,25 @@ export function formatConversationAsJson(
   );
 }
 
-export async function exportConversationMarkdown(
+export type ExportFormat = 'md' | 'json';
+
+export async function exportConversationFile(
   conversation: ConversationRecord | null,
   messages: MessageRecord[],
-  workspaceName: string
+  workspaceName: string,
+  format: ExportFormat = 'md'
 ): Promise<string> {
-  const markdown = formatConversationAsMarkdown(conversation, messages, workspaceName);
+  const payload =
+    format === 'json'
+      ? formatConversationAsJson(conversation, messages, workspaceName)
+      : formatConversationAsMarkdown(conversation, messages, workspaceName);
   const safeSlug = (conversation?.title ?? 'infinity-llm-chat')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 40);
-  const filename = `${safeSlug || 'infinity-llm-chat'}.md`;
+  const ext = format === 'json' ? 'json' : 'md';
+  const filename = `${safeSlug || 'infinity-llm-chat'}.${ext}`;
 
   if (Platform.OS === 'web') {
     throw new Error('Native file sharing is available on Android and iOS builds.');
@@ -81,7 +88,7 @@ export async function exportConversationMarkdown(
     file.delete();
   }
   file.create({ intermediates: true, overwrite: true });
-  await file.write(markdown);
+  await file.write(payload);
 
   const canShare = await Sharing.isAvailableAsync();
   if (!canShare) {
@@ -89,9 +96,17 @@ export async function exportConversationMarkdown(
   }
 
   await Sharing.shareAsync(file.uri, {
-    mimeType: 'text/markdown',
-    dialogTitle: 'Export Local AI Thread',
+    mimeType: format === 'json' ? 'application/json' : 'text/markdown',
+    dialogTitle: 'Export Infinity LLM Thread',
   });
 
   return file.uri;
+}
+
+export async function exportConversationMarkdown(
+  conversation: ConversationRecord | null,
+  messages: MessageRecord[],
+  workspaceName: string
+): Promise<string> {
+  return exportConversationFile(conversation, messages, workspaceName, 'md');
 }

@@ -1,6 +1,6 @@
-# Infinity LLM — Offline On-Device Local LLM & RAG Mobile App
+# Infinity LLM — Offline On-Device AI & Local RAG Mobile App
 
-A zero-infrastructure (**$0 server / $0 API cost**) local-first AI mobile application inspired by **AnythingLLM**, built with a minimalist **Infinity Black & Brushed Silver** UI using **React Bits**, **Animate UI**, and **Expo SDK 58 (`"use dom"` + `llama.rn`)**.
+A privacy-first, mobile-native AI workspace inspired by **AnythingLLM**, built with a pure-black **Infinity (`#050507`) & Brushed Silver** aesthetic using **Expo SDK 58 (`"use dom"` + `llama.rn`)**, **SQLite**, **Tailwind CSS v4**, **React Bits**, and **Animate UI**.
 
 ---
 
@@ -8,20 +8,20 @@ A zero-infrastructure (**$0 server / $0 API cost**) local-first AI mobile applic
 
 ```mermaid
 flowchart TB
-    subgraph Native["Native Layer (React Native + C++ JSI — $0 Offline)"]
+    subgraph Native["Native Layer (React Native + C++ JSI — Offline & Hybrid)"]
         LLAMA["llama.rn (llama.cpp C++ JSI)<br/>GGUF Chat + MiniLM Embeddings"]
-        SQL["expo-sqlite<br/>Workspaces, Threads, Docs, Chunks, Memories"]
+        SQL["expo-sqlite<br/>Workspaces (Chat/Query), Threads, Docs, Chunks, Memories"]
         FS["expo-file-system<br/>Resumable Hugging Face GGUF Downloads + SHA-256"]
-        LAN["remoteProvider.ts<br/>Optional LAN Ollama / LM Studio SSE"]
+        REMOTE["remoteProvider.ts<br/>9 Providers: Ollama/LM Studio LAN, OpenAI, Anthropic, Gemini, Groq, OpenRouter, DeepSeek, Custom"]
     end
 
-    subgraph Bridge["Typed Async Bridge (40ms throttled stream)"]
+    subgraph Bridge["Typed JSON Bridge (40ms throttled stream)"]
         CTX["AppContext + Device RAM Guardrails"]
     end
 
     subgraph DOM["Single Expo 'use dom' WebView Shell"]
-        RB["React Bits (WebGL2 + Micro)<br/>Grainient, LiquidChrome, Beams, BlurText,<br/>PromptBar, ThoughtLine, LatticeLoader, SpecularButton, SpotlightCard"]
-        AUI["Animate UI (Motion + Radix)<br/>ShimmeringText, CodeBlock, CopyButton, AutoHeight, Sheet, Dialog"]
+        RB["React Bits (WebGL2 + Motion)<br/>GradientASCII, Grainient, LiquidChrome, Beams,<br/>BlurText, PromptBar, ThoughtLine, LatticeLoader, SpotlightCard"]
+        AUI["Animate UI + Lightweight Markdown<br/>ShimmeringText, CopyButton, AutoHeight, Sheet, Dialog, XSS-safe MarkdownBody"]
     end
 
     Native <--> Bridge
@@ -32,23 +32,25 @@ flowchart TB
 
 ## Core Features
 
-1. **Infinity LLM 3-Screen Experience**
-   - **Home Canvas:** Monochrome `Grainient` WebGL aura, `BlurText` hero, `SpotlightCard` quick prompts, and floating `PromptBar`.
-   - **Orb Focus Mode:** Circular-masked `LiquidChrome` silver sphere, `ShimmeringText` status, and dual-tone live transcript.
-   - **Chat Thread:** Frosted silver user bubbles, matte-black assistant cards, collapsible `<think>` reasoning via `ThoughtLine`, syntax-highlighted `CodeBlock` + `CopyButton`, and live `tok/s` speed telemetry.
-2. **Hardware-Aware GGUF Model Hub (`$0` Hugging Face)**
-   - Curated models: `SmolLM2 360M`, `Llama 3.2 1B`, `SmolLM2 1.7B`, `Qwen 2.5 1.5B`, plus `All-MiniLM-L6-v2` (25 MB) for RAG embeddings.
-   - Custom `.gguf` HTTPS URL import, resumable Pause/Resume downloads, SHA-256 verification, and RAM-based `n_ctx` / OOM guardrails.
-3. **AnythingLLM-Style Workspaces & 100% Offline RAG**
-   - Isolated Workspaces with per-workspace documents and threads.
-   - Local document ingestion (`.txt`, `.md`, `.csv`, `.json`, uncompressed `.pdf`) using overlapping chunks + dense vector cosine search (or automatic lexical fallback).
-   - Collapsible **Sources (N)** citations inside assistant replies.
-4. **Persistent Memories, Slash Commands & Export**
-   - Global + Workspace memories injected cleanly into system prompts.
-   - Slash commands: `/new`, `/clear`, `/remember <fact>`, `/summarize`, `/rag on|off`, `/export`, `/stats`, `/models`, `/orb`.
-   - One-tap Markdown export via native share sheet.
-5. **Hybrid LAN Mode (Optional `$0`)**
-   - Switch seamlessly between **Phone (Offline GGUF)** and **LAN (Home PC Ollama `:11434` / LM Studio `:1234`)** while keeping local SQLite history and offline phone RAG active.
+1. **Multi-Screen Obsidian & Platinum UI**
+   - **Onboarding Flow:** 3-step setup supporting on-device GGUF, cloud APIs, or home LAN servers.
+   - **Home Canvas:** Monochrome `GradientASCII` ambient canvas, `BlurText` hero, quick prompt presets, and floating `PromptBar` with inline model/doc/slash pickers.
+   - **Chat Thread:** User edit & resend, message delete, assistant TTS read-aloud, collapsible `<think>` reasoning via `ThoughtLine`, `<pre><code>` copyable blocks, latency + `tok/s` metrics, and collapsible **Sources (N)** citations.
+   - **Orb Focus Mode:** Circular-masked `LiquidChrome` / `Beams` ambient view for distraction-free voice/prompt sessions.
+   - **Providers & Model Hub:** Unified switching between on-device GGUF models and 9 remote/LAN providers.
+2. **Hugging Face GGUF Search & Hardware Guardrails**
+   - Built-in **Hugging Face GGUF repo search** + file picker (`Q4_K_M`, `Q8_0`, etc.) and direct `.gguf` URL import.
+   - Curated models (`SmolLM2 360M`, `Llama 3.2 1B`, `SmolLM2 1.7B`, `Qwen 2.5 1.5B`, `All-MiniLM-L6-v2` 25 MB embedder) with RAM fit badges, pause/resume downloads, and SHA-256 checks.
+3. **AnythingLLM-Style Workspaces & On-Device RAG**
+   - **Chat vs Query Mode:** Switch between open chat with RAG context (`Chat`) and strict document-grounded answers with threshold enforcement (`Query`).
+   - **Multi-Source Ingestion:** Local files (`.txt`, `.md`, `.csv`, `.json`, `.pdf` incl. FlateDecode via `fflate`), **Web URL scraping**, and **Quick Notes**.
+   - **Doc Pinning & Chunk Preview:** Toggle individual documents on/off in RAG context and inspect indexed chunks directly in the drawer.
+   - **Tuning Controls:** Per-workspace System Prompt, `Temperature`, `RAG top-K`, `Min similarity`, and `History turns` sliders.
+4. **Persistent Memory, Thread Search, Slash Commands & Dual Export**
+   - Global & workspace memories injected into prompts.
+   - Live thread search in `HistorySheet`.
+   - Slash commands: `/new`, `/clear`, `/remember <fact>`, `/summarize`, `/rag on|off`, `/export [json]`, `/stats`, `/models`, `/orb`.
+   - Native share export as **Markdown (`.md`)** or **JSON (`.json`)**.
 
 ---
 
@@ -57,7 +59,7 @@ flowchart TB
 ```bash
 npm install
 npm run tsc          # TypeScript strict check
-npm test             # Jest unit suite (7 suites, 22 tests)
+npm test             # Jest unit suite (8 suites, 28 tests)
 npm run prebuild:android
 npm run android:debug
 ```
