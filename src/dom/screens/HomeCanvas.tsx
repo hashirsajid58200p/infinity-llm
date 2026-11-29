@@ -220,6 +220,7 @@ export function HomeCanvas({
                 stepDuration={0.35}
                 trigger="load"
                 color="#F4F4F5"
+                className="justify-center"
               />
             )}
           </h1>
