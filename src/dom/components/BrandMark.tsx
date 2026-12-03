@@ -1,6 +1,5 @@
 import React from 'react';
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const brandMarkAsset: unknown = require('@/assets/images/brand-mark.png');
 
 interface BrandMarkProps {

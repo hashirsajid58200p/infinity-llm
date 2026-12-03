@@ -1,17 +1,18 @@
 'use dom';
 
-import React, { useState } from 'react';
+import React, { useState, type CSSProperties } from 'react';
 import './styles/infinity.css';
 
+import { NativeClipboardProvider } from '@/components/animate-ui/components/buttons/copy';
 import type { DomActions, NativeToDomState } from '@/dom/bridge/types';
 import { HistorySheet } from '@/dom/overlays/HistorySheet';
 import { ChatThreadView } from '@/dom/screens/ChatThreadView';
 import { HomeCanvas } from '@/dom/screens/HomeCanvas';
-import { ModelHubView } from '@/dom/screens/ModelHubView';
+import { ModelHubView, type SettingsHubTab } from '@/dom/screens/ModelHubView';
 import { OnboardingView } from '@/dom/screens/OnboardingView';
 import { OrbFocusView } from '@/dom/screens/OrbFocusView';
-import { getProviderPreset } from '@/services/remoteProvider';
-import { parseSlashCommand } from '@/services/slashCommands';
+import { getProviderPreset, type RemoteProviderId } from '@/services/remoteProvider';
+import { expandSlashPresets, parseSlashCommand } from '@/services/slashCommands';
 
 export type InfinityAppProps = NativeToDomState &
   DomActions & {
@@ -26,11 +27,21 @@ export default function InfinityApp({
   remoteModels,
   activeModelId,
   loadingModelId,
+  localVisionReady,
+  reasoningEffort,
+  autoRoutingEnabled,
+  biometricLockEnabled,
+  biometricAvailable,
+  biometricLabel,
+  sharedIncomingText,
   models,
   workspaces,
   activeWorkspaceId,
   documents,
   memories,
+  promptHistory,
+  promptVariables,
+  slashPresets,
   isIndexingDocument,
   ragEnabled,
   conversations,
@@ -41,12 +52,25 @@ export default function InfinityApp({
   streamingThinking,
   pendingImage,
   chatError,
+  speakingMessageId,
+  speechRecognition,
   device,
   onNavigate,
   onSendMessage,
   onPickImage,
   onClearPendingImage,
+  onCopyText,
+  onSpeakMessage,
+  onStopSpeaking,
+  onStartListening,
+  onStopListening,
   onEditMessageAndResend,
+  onEditAssistantMessage,
+  onContinueTruncatedMessage,
+  onToggleMessageBookmark,
+  onSetMessageFeedback,
+  onReportAiOutput,
+  onForkConversation,
   onDeleteMessage,
   onRegenerateLast,
   onDismissError,
@@ -59,7 +83,14 @@ export default function InfinityApp({
   onExportConversation,
   onSelectWorkspace,
   onCreateWorkspace,
+  onRenameWorkspace,
+  onDeleteWorkspace,
   onUpdateWorkspaceSettings,
+  onDeletePromptHistory,
+  onSavePromptVariable,
+  onDeletePromptVariable,
+  onSaveSlashPreset,
+  onDeleteSlashPreset,
   onAttachDocument,
   onAttachWebUrl,
   onAttachNote,
@@ -68,6 +99,9 @@ export default function InfinityApp({
   onDeleteDocument,
   onToggleRag,
   onAddMemory,
+  onUpdateMemory,
+  onToggleMemoryScope,
+  onExtractMemories,
   onDeleteMemory,
   onDownloadModel,
   onPauseDownload,
@@ -82,9 +116,15 @@ export default function InfinityApp({
   onFetchRemoteModels,
   onCompleteOnboarding,
   onReopenOnboarding,
+  onSetReasoningEffort,
+  onSetAutoRoutingEnabled,
+  onSetBiometricLockEnabled,
+  onWipeAllData,
+  onClearSharedIncomingText,
   onHaptic,
 }: InfinityAppProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<SettingsHubTab>('main');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const activeModel = models.find((m) => m.id === activeModelId) ?? null;
@@ -93,12 +133,41 @@ export default function InfinityApp({
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
   const remotePreset = getProviderPreset(remoteConfig.providerId ?? 'ollama');
 
+  const openSettingsTab = (tab: SettingsHubTab) => {
+    setHubTab(tab);
+    void onNavigate('models');
+  };
+
+  const selectRemoteProvider = (providerId: RemoteProviderId) => {
+    const saved = remoteConfigsByProvider[providerId];
+    const preset = getProviderPreset(providerId);
+    void onSetExecutionMode('remote');
+    if (saved) {
+      void onSaveRemoteConfig(saved);
+    } else {
+      void onSaveRemoteConfig({
+        providerId,
+        label: preset.name,
+        baseUrl: preset.defaultBaseUrl,
+        modelName: preset.suggestedModels[0] ?? '',
+        apiKey: '',
+      });
+    }
+  };
+
   const showToast = (msg: string) => {
     setStatusBanner(msg);
     setTimeout(() => {
       setStatusBanner((prev) => (prev === msg ? null : prev));
     }, 3200);
   };
+
+  const activeBanner = statusBanner ?? speechRecognition?.error ?? null;
+
+  const safeInsetsStyle = {
+    '--safe-top': `${Math.max(16, device.insets?.top ?? 0)}px`,
+    '--safe-bottom': `${Math.max(12, device.insets?.bottom ?? 0)}px`,
+  } as CSSProperties;
 
   const handleDictate = () =>
     new Promise<string | void>((resolve) => {
@@ -245,18 +314,22 @@ export default function InfinityApp({
     const ready = await switchToModel(selectedModelId);
     if (!ready) return;
 
+    const { expandedText } = expandSlashPresets(trimmed, slashPresets);
     if (activeScreen === 'home') {
       await onNavigate('chat');
     }
-    await onSendMessage(trimmed);
+    await onSendMessage(expandedText);
   };
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#050507] text-[#F4F4F5]">
-      {statusBanner && (
+    <NativeClipboardProvider onCopyText={onCopyText}>
+      <div
+        className="relative h-dvh w-screen overflow-hidden bg-[#050507] text-[#F4F4F5]"
+        style={safeInsetsStyle}>
+        {activeBanner && (
         <div className="pointer-events-none fixed inset-x-4 top-[calc(var(--safe-top)+44px)] z-50 flex justify-center">
           <div className="rounded-xl border border-white/15 bg-[#121216] px-4 py-2 text-center text-xs font-medium text-[#F4F4F5]">
-            {statusBanner}
+            {activeBanner}
           </div>
         </div>
       )}
@@ -302,9 +375,15 @@ export default function InfinityApp({
           models={models}
           executionMode={executionMode}
           remoteConfig={remoteConfig}
+          remoteConfigsByProvider={remoteConfigsByProvider}
           activeModelId={activeModelId}
           loadingModelId={loadingModelId}
+          autoRoutingEnabled={autoRoutingEnabled}
+          reasoningEffort={reasoningEffort}
+          ragEnabled={ragEnabled}
           activeWorkspaceName={activeWorkspace?.name ?? 'Personal'}
+          suggestedPromptsJson={activeWorkspace?.suggested_prompts_json}
+          slashPresets={slashPresets}
           documents={documents}
           isIndexingDocument={isIndexingDocument}
           isGenerating={isGenerating}
@@ -316,23 +395,59 @@ export default function InfinityApp({
             void onNavigate('home');
           }}
           onNavigate={(screen) => {
+            if (screen === 'models') setHubTab('main');
             void onNavigate(screen);
           }}
+          onOpenSettingsTab={openSettingsTab}
           onAttachDocument={() => {
             void onAttachDocument();
           }}
-          onPickImage={() => {
-            void onPickImage();
+          onPickImage={(source) => {
+            void onPickImage(source);
           }}
           onClearPendingImage={() => {
             void onClearPendingImage();
           }}
-          onDictate={handleDictate}
+          onToggleRag={(enabled) => {
+            void onToggleRag(enabled);
+          }}
+          onSetExecutionMode={(mode) => {
+            void onSetExecutionMode(mode);
+          }}
+          onSetAutoRoutingEnabled={(enabled) => {
+            void onSetAutoRoutingEnabled(enabled);
+          }}
+          onSetReasoningEffort={(eff) => {
+            void onSetReasoningEffort(eff);
+          }}
+          onSelectLocalModel={(id) => {
+            void switchToModel(id);
+          }}
+          onSelectRemoteProvider={selectRemoteProvider}
+          speechRecognition={speechRecognition}
+          onDictate={device.platform === 'web' ? handleDictate : undefined}
+          onStartListening={
+            device.platform !== 'web'
+              ? () => {
+                  void onStartListening();
+                }
+              : undefined
+          }
+          onStopListening={
+            device.platform !== 'web'
+              ? () => {
+                  void onStopListening();
+                }
+              : undefined
+          }
           onSelectModel={(modelKey) => {
             void switchToModel(modelKey);
           }}
           onSendPrompt={(text, modelKey) => {
             void handlePromptDispatch(text, modelKey);
+          }}
+          onStopGeneration={() => {
+            void onStopGeneration();
           }}
           onHaptic={(kind) => {
             void onHaptic(kind);
@@ -366,13 +481,40 @@ export default function InfinityApp({
 
       {activeScreen === 'chat' && (
         <ChatThreadView
+          activeConversationId={activeConversationId}
           messages={messages}
           models={models}
           executionMode={executionMode}
           remoteConfig={remoteConfig}
+          remoteConfigsByProvider={remoteConfigsByProvider}
           activeModelId={activeModelId}
+          autoRoutingEnabled={autoRoutingEnabled}
+          reasoningEffort={reasoningEffort}
           activeWorkspaceName={activeWorkspace?.name ?? 'Personal'}
+          onOpenSettingsTab={openSettingsTab}
+          onSetExecutionMode={(mode) => {
+            void onSetExecutionMode(mode);
+          }}
+          onSetAutoRoutingEnabled={(enabled) => {
+            void onSetAutoRoutingEnabled(enabled);
+          }}
+          onSetReasoningEffort={(eff) => {
+            void onSetReasoningEffort(eff);
+          }}
+          onSelectLocalModel={(id) => {
+            void switchToModel(id);
+          }}
+          onSelectRemoteProvider={selectRemoteProvider}
+          workspaceSystemPrompt={activeWorkspace?.system_prompt ?? ''}
+          workspaceHistoryWindow={activeWorkspace?.history_window ?? 12}
           workspaceChatMode={activeWorkspace?.chat_mode ?? 'chat'}
+          memories={memories}
+          deviceTotalRamBytes={device.totalRamBytes}
+          sharedIncomingText={sharedIncomingText}
+          onClearSharedIncomingText={() => {
+            void onClearSharedIncomingText();
+          }}
+          slashPresets={slashPresets}
           documents={documents}
           isIndexingDocument={isIndexingDocument}
           ragEnabled={ragEnabled}
@@ -381,6 +523,8 @@ export default function InfinityApp({
           streamingThinking={streamingThinking}
           pendingImage={pendingImage}
           chatError={chatError}
+          speakingMessageId={speakingMessageId}
+          speechRecognition={speechRecognition}
           reducedMotion={device.reducedMotion}
           onNavigate={(screen) => {
             void onNavigate(screen);
@@ -393,13 +537,33 @@ export default function InfinityApp({
           onAttachDocument={() => {
             void onAttachDocument();
           }}
-          onPickImage={() => {
-            void onPickImage();
+          onPickImage={(source) => {
+            void onPickImage(source);
           }}
           onClearPendingImage={() => {
             void onClearPendingImage();
           }}
-          onDictate={handleDictate}
+          onDictate={device.platform === 'web' ? handleDictate : undefined}
+          onStartListening={
+            device.platform !== 'web'
+              ? () => {
+                  void onStartListening();
+                }
+              : undefined
+          }
+          onStopListening={
+            device.platform !== 'web'
+              ? () => {
+                  void onStopListening();
+                }
+              : undefined
+          }
+          onSpeakMessage={(msgId, text) => {
+            void onSpeakMessage(msgId, text);
+          }}
+          onStopSpeaking={() => {
+            void onStopSpeaking();
+          }}
           onExportConversation={(fmt) => {
             void onExportConversation(fmt);
           }}
@@ -414,6 +578,28 @@ export default function InfinityApp({
           }}
           onEditMessageAndResend={(msgId, newContent) => {
             void onEditMessageAndResend(msgId, newContent);
+          }}
+          onEditAssistantMessage={(msgId, newContent) => {
+            void onEditAssistantMessage(msgId, newContent);
+          }}
+          onContinueTruncatedMessage={(msgId) => {
+            void onContinueTruncatedMessage(msgId);
+          }}
+          onToggleMessageBookmark={(msgId, bookmarked) => {
+            void onToggleMessageBookmark(msgId, bookmarked);
+          }}
+          onSetMessageFeedback={(msgId, feedback) => {
+            void onSetMessageFeedback(msgId, feedback);
+          }}
+          onReportAiOutput={(msgId, reason) => {
+            void onReportAiOutput(msgId, reason).then(() => {
+              showToast('Report saved locally. Thank you for the feedback.');
+            });
+          }}
+          onForkConversation={(msgId) => {
+            void onForkConversation(msgId).then(() => {
+              showToast('Forked conversation into a new thread');
+            });
           }}
           onDeleteMessage={(msgId) => {
             void onDeleteMessage(msgId);
@@ -435,6 +621,8 @@ export default function InfinityApp({
 
       {activeScreen === 'models' && (
         <ModelHubView
+          initialTab={hubTab}
+          onTabChange={setHubTab}
           models={models}
           device={device}
           executionMode={executionMode}
@@ -442,11 +630,41 @@ export default function InfinityApp({
           remoteConfigsByProvider={remoteConfigsByProvider}
           remoteModels={remoteModels}
           activeModelId={activeModelId}
+          localVisionReady={localVisionReady}
+          reasoningEffort={reasoningEffort}
+          autoRoutingEnabled={autoRoutingEnabled}
+          biometricLockEnabled={biometricLockEnabled}
+          biometricAvailable={biometricAvailable}
+          biometricLabel={biometricLabel}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          documents={documents}
+          ragEnabled={ragEnabled}
+          isIndexingDocument={isIndexingDocument}
+          memories={memories}
+          promptHistory={promptHistory}
+          promptVariables={promptVariables}
+          slashPresets={slashPresets}
           onNavigate={(screen) => {
+            if (screen === 'models') setHubTab('main');
             void onNavigate(screen);
           }}
           onSetExecutionMode={(mode) => {
             void onSetExecutionMode(mode);
+          }}
+          onSetReasoningEffort={(eff) => {
+            void onSetReasoningEffort(eff);
+          }}
+          onSetAutoRoutingEnabled={(enabled) => {
+            void onSetAutoRoutingEnabled(enabled);
+          }}
+          onSetBiometricLockEnabled={(enabled) => {
+            void onSetBiometricLockEnabled(enabled);
+          }}
+          onWipeAllData={() => {
+            void onWipeAllData().then(() => {
+              showToast('All local chats, docs, and API keys deleted.');
+            });
           }}
           onSaveRemoteConfig={(cfg) => {
             void onSaveRemoteConfig(cfg);
@@ -478,6 +696,62 @@ export default function InfinityApp({
           onImportCustomModel={(url, name) => {
             void onImportCustomModel(url, name);
           }}
+          onSelectWorkspace={(id) => {
+            void onSelectWorkspace(id);
+          }}
+          onCreateWorkspace={(name) => {
+            void onCreateWorkspace(name);
+          }}
+          onRenameWorkspace={(wsId, name) => {
+            void onRenameWorkspace(wsId, name);
+          }}
+          onDeleteWorkspace={(wsId) => {
+            void onDeleteWorkspace(wsId);
+          }}
+          onUpdateWorkspaceSettings={(wsId, prompt, temperature, ragTopK, extra) => {
+            void onUpdateWorkspaceSettings(wsId, prompt, temperature, ragTopK, extra);
+          }}
+          onDeletePromptHistory={(id) => {
+            void onDeletePromptHistory(id);
+          }}
+          onSavePromptVariable={(key, value) => {
+            void onSavePromptVariable(key, value);
+          }}
+          onDeletePromptVariable={(key) => {
+            void onDeletePromptVariable(key);
+          }}
+          onToggleRag={(enabled) => {
+            void onToggleRag(enabled);
+          }}
+          onAttachDocument={() => {
+            void onAttachDocument();
+          }}
+          onAttachWebUrl={(url) => onAttachWebUrl(url)}
+          onAttachNote={(title, content) => onAttachNote(title, content)}
+          onToggleDocumentPin={(docId, pinned) => {
+            void onToggleDocumentPin(docId, pinned);
+          }}
+          onGetDocumentChunks={(docId) => onGetDocumentChunks(docId)}
+          onDeleteDocument={(docId) => {
+            void onDeleteDocument(docId);
+          }}
+          onAddMemory={(content, scope) => {
+            void onAddMemory(content, scope);
+          }}
+          onUpdateMemory={(memoryId, content) => {
+            void onUpdateMemory(memoryId, content);
+          }}
+          onToggleMemoryScope={(memoryId, nextScope) => {
+            void onToggleMemoryScope(memoryId, nextScope);
+          }}
+          onExtractMemories={() => onExtractMemories()}
+          onDeleteMemory={(memoryId) => {
+            void onDeleteMemory(memoryId);
+          }}
+          onSaveSlashPreset={(input) => onSaveSlashPreset(input)}
+          onDeleteSlashPreset={(id) => {
+            void onDeleteSlashPreset(id);
+          }}
           onReopenOnboarding={() => {
             void onReopenOnboarding();
           }}
@@ -492,37 +766,22 @@ export default function InfinityApp({
         onOpenChange={setHistoryOpen}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
-        documents={documents}
-        memories={memories}
-        isIndexingDocument={isIndexingDocument}
+        documentsCount={documents.length}
+        memoriesCount={memories.length}
         conversations={conversations}
         activeConversationId={activeConversationId}
+        engineLabel={
+          autoRoutingEnabled
+            ? 'Auto Router'
+            : executionMode === 'remote'
+              ? remotePreset.shortName
+              : activeModel?.name ?? 'Local GGUF'
+        }
         onSelectWorkspace={(id) => {
           void onSelectWorkspace(id);
         }}
         onCreateWorkspace={(name) => {
           void onCreateWorkspace(name);
-        }}
-        onUpdateWorkspaceSettings={(wsId, prompt, temperature, ragTopK, extra) => {
-          void onUpdateWorkspaceSettings(wsId, prompt, temperature, ragTopK, extra);
-        }}
-        onAttachDocument={() => {
-          void onAttachDocument();
-        }}
-        onAttachWebUrl={(url) => onAttachWebUrl(url)}
-        onAttachNote={(title, content) => onAttachNote(title, content)}
-        onToggleDocumentPin={(docId, pinned) => {
-          void onToggleDocumentPin(docId, pinned);
-        }}
-        onGetDocumentChunks={(docId) => onGetDocumentChunks(docId)}
-        onDeleteDocument={(docId) => {
-          void onDeleteDocument(docId);
-        }}
-        onAddMemory={(content, scope) => {
-          void onAddMemory(content, scope);
-        }}
-        onDeleteMemory={(memoryId) => {
-          void onDeleteMemory(memoryId);
         }}
         onSelect={(id) => {
           void onSelectConversation(id);
@@ -530,7 +789,7 @@ export default function InfinityApp({
         }}
         onNewChat={() => {
           void onNewConversation();
-          void onNavigate('chat');
+          void onNavigate('home');
         }}
         onRename={(id, title) => {
           void onRenameConversation(id, title);
@@ -538,7 +797,12 @@ export default function InfinityApp({
         onDelete={(id) => {
           void onDeleteConversation(id);
         }}
+        onOpenSettingsTab={openSettingsTab}
+        onHaptic={(kind) => {
+          void onHaptic(kind);
+        }}
       />
-    </div>
+      </div>
+    </NativeClipboardProvider>
   );
 }

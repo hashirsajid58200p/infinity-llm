@@ -11,10 +11,14 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "supportsTablet": true,
-      "bundleIdentifier": "com.portfolio.localllmapp"
+      "bundleIdentifier": "com.portfolio.localllmapp",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.portfolio.localllmapp",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#050507",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -39,6 +43,44 @@
         }
       ],
       "expo-sqlite",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Infinity LLM to access your photos for Vision chat.",
+          "cameraPermission": "Allow Infinity LLM to use your camera for Vision chat."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Infinity LLM to use the microphone for voice prompts.",
+          "speechRecognitionPermission": "Allow Infinity LLM to transcribe your voice prompts.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 37,
+            "targetSdkVersion": 36,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ],
+      "./plugins/withLanNetworkSecurity",
+      "./plugins/withAndroidShareTarget",
+      "./plugins/withReleaseHardening",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Infinity LLM to unlock your encrypted API keys and private local workspaces."
+        }
+      ],
       [
         "llama.rn",
         {

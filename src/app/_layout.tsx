@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { DarkTheme, Slot, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AppProvider, useAppContext } from '@/context/AppContext';
 
@@ -37,8 +38,10 @@ function RootContent() {
 
 export default function RootLayout() {
   return (
-    <AppProvider>
-      <RootContent />
-    </AppProvider>
+    <SafeAreaProvider>
+      <AppProvider>
+        <RootContent />
+      </AppProvider>
+    </SafeAreaProvider>
   );
 }

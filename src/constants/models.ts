@@ -9,7 +9,11 @@ export interface LocalModelSpec {
   description: string;
   filename: string;
   downloadUrl: string;
-  role?: 'chat' | 'embedding';
+  role?: 'chat' | 'embedding' | 'vision';
+  supportsVision?: boolean;
+  mmprojFilename?: string;
+  mmprojDownloadUrl?: string;
+  mmprojSizeBytes?: number;
   sha256?: string;
   isCustom?: boolean;
 }
@@ -70,6 +74,25 @@ export const MODEL_CATALOG: LocalModelSpec[] = [
     downloadUrl:
       'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
     role: 'chat',
+  },
+  {
+    id: 'smolvlm-500m-q8',
+    name: 'SmolVLM 500M Vision',
+    family: 'SmolVLM',
+    quantization: 'Q8_0',
+    sizeBytes: 436806912,
+    ramRequiredGb: 2,
+    license: 'Apache 2.0',
+    description: 'Compact offline Vision-Language model with mmproj projector for image understanding.',
+    filename: 'SmolVLM-500M-Instruct-Q8_0.gguf',
+    downloadUrl:
+      'https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-Q8_0.gguf',
+    role: 'vision',
+    supportsVision: true,
+    mmprojFilename: 'mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
+    mmprojDownloadUrl:
+      'https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
+    mmprojSizeBytes: 108783360,
   },
   {
     id: 'all-minilm-l6-v2-q8',

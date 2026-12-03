@@ -12,6 +12,24 @@ import {
 import { cn } from '@/lib/utils';
 import { useControlledState } from '@/hooks/use-controlled-state';
 
+const NativeCopyContext = React.createContext<((text: string) => Promise<void> | void) | null>(
+  null
+);
+
+export function NativeClipboardProvider({
+  onCopyText,
+  children,
+}: {
+  onCopyText?: (text: string) => Promise<void> | void;
+  children: React.ReactNode;
+}) {
+  return (
+    <NativeCopyContext.Provider value={onCopyText ?? null}>
+      {children}
+    </NativeCopyContext.Provider>
+  );
+}
+
 const buttonVariants = cva(
   "flex items-center justify-center rounded-md transition-[box-shadow,_color,_background-color,_border-color,_outline-color,_text-decoration-color,_fill,_stroke] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
   {
@@ -63,6 +81,7 @@ function CopyButton({
   delay = 3000,
   ...props
 }: CopyButtonProps) {
+  const nativeCopy = React.useContext(NativeCopyContext);
   const [isCopied, setIsCopied] = useControlledState({
     value: copied,
     onChange: onCopiedChange,
@@ -71,24 +90,38 @@ function CopyButton({
   const handleCopy = React.useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
       onClick?.(e);
-      if (copied) return;
-      if (content) {
-        navigator.clipboard
-          .writeText(content)
-          .then(() => {
-            setIsCopied(true);
-            onCopiedChange?.(true, content);
-            setTimeout(() => {
-              setIsCopied(false);
-              onCopiedChange?.(false);
-            }, delay);
-          })
-          .catch((error) => {
-            console.error('Error copying command', error);
-          });
-      }
+      if (copied || !content) return;
+
+      const writePromise = nativeCopy
+        ? Promise.resolve(nativeCopy(content))
+        : navigator.clipboard.writeText(content);
+
+      writePromise
+        .then(() => {
+          setIsCopied(true);
+          onCopiedChange?.(true, content);
+          setTimeout(() => {
+            setIsCopied(false);
+            onCopiedChange?.(false);
+          }, delay);
+        })
+        .catch(() => {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            navigator.clipboard
+              .writeText(content)
+              .then(() => {
+                setIsCopied(true);
+                onCopiedChange?.(true, content);
+                setTimeout(() => {
+                  setIsCopied(false);
+                  onCopiedChange?.(false);
+                }, delay);
+              })
+              .catch(() => {});
+          }
+        });
     },
-    [onClick, copied, content, setIsCopied, onCopiedChange, delay],
+    [onClick, copied, content, nativeCopy, setIsCopied, onCopiedChange, delay],
   );
 
   const Icon = isCopied ? CheckIcon : CopyIcon;

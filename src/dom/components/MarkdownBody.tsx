@@ -186,7 +186,12 @@ export function MarkdownBody({ content, trailingCursor = false }: MarkdownBodyPr
     blocks.push(
       <p key={`p-${blockKey++}`} className="whitespace-pre-wrap text-[15px] leading-[1.6] text-[#F4F4F5]">
         {renderInline(paraLines.join('\n'))}
-        {trailingCursor && isLastBlock ? ' ▍' : ''}
+        {trailingCursor && isLastBlock ? (
+          <span
+            aria-hidden="true"
+            className="ml-0.5 inline-block h-[15px] w-[2px] animate-pulse rounded-full bg-[#D4D4D8] align-middle"
+          />
+        ) : null}
       </p>
     );
   }

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import * as Device from 'expo-device';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import { LocalModelSpec, MODEL_CATALOG } from '@/constants/models';
 import {
@@ -13,37 +14,61 @@ import {
   deleteCustomModelRecord,
   deleteDocumentRecord,
   deleteMemoryRecord,
+  deletePromptHistoryItem as dbDeletePromptHistoryItem,
+  deletePromptVariable as dbDeletePromptVariable,
+  deleteSlashPreset as dbDeleteSlashPreset,
+  deleteWorkspace as dbDeleteWorkspace,
   DocumentRecord,
   type DocumentSourceType,
+  forkConversationFromMessage,
   getSetting,
   initDatabase,
   listConversations,
   listCustomModels,
   listDocumentChunks,
   listMemories,
+  listPromptHistory,
+  listPromptVariables,
+  listSlashPresets,
   listWorkspaceChunks,
   listWorkspaceDocuments,
   listWorkspaces,
+  renameWorkspace as dbRenameWorkspace,
   saveCustomModel,
   saveIndexedDocument,
   setSetting,
   toggleDocumentPinned,
+  toggleMemoryScope as dbToggleMemoryScope,
   updateConversationTitle,
+  updateMemoryRecord as dbUpdateMemoryRecord,
   updateWorkspaceSettings as dbUpdateWorkspaceSettings,
   type WorkspaceSettingsPatch,
   updateWorkspaceSystemPrompt,
+  upsertPromptVariable as dbUpsertPromptVariable,
+  upsertSlashPreset as dbUpsertSlashPreset,
+  wipeAllWorkspaceData,
   WorkspaceRecord,
 } from '@/db/database';
 import { parseCustomGgufUrl } from '@/services/deviceProfile';
 import { llmService } from '@/services/llmService';
 import type { MemoryItem, MemoryScope } from '@/services/memoryService';
+import type { PromptHistoryRecord, PromptVariableRecord } from '@/services/promptVariables';
+import type { SlashPresetRecord } from '@/services/slashCommands';
 import {
   DEFAULT_REMOTE_CONFIG,
   type ExecutionMode,
+  type ReasoningEffort,
   remoteProvider,
   type RemoteProviderConfig,
   type RemoteProviderId,
 } from '@/services/remoteProvider';
+import {
+  clearAllProviderApiKeys,
+  hydrateAndMigrateRemoteSecrets,
+  setProviderApiKey,
+  stripApiKeyFromConfig,
+  stripApiKeysFromMap,
+} from '@/services/secureSecrets';
 import {
   cancelModelDownload,
   deleteDownloadedModel,
@@ -63,6 +88,7 @@ import { embeddingService } from '@/services/rag/embeddingService';
 import { splitTextIntoChunks } from '@/services/rag/textSplitter';
 import {
   buildRagSystemContext,
+  extractHistoryCitationHints,
   type RagCitation,
   retrieveTopChunks,
   serializeEmbedding,
@@ -89,10 +115,17 @@ interface AppContextValue {
   loadedModelId: string | null;
   loadingModelId: string | null;
   modelLoadProgress: number;
+  localVisionReady: boolean;
+  reasoningEffort: ReasoningEffort;
+  autoRoutingEnabled: boolean;
+  biometricLockEnabled: boolean;
   workspaces: WorkspaceRecord[];
   activeWorkspaceId: string;
   documents: DocumentRecord[];
   memories: MemoryItem[];
+  promptHistory: PromptHistoryRecord[];
+  promptVariables: PromptVariableRecord[];
+  slashPresets: SlashPresetRecord[];
   isIndexingDocument: boolean;
   ragEnabled: boolean;
   conversations: ConversationRecord[];
@@ -106,14 +139,17 @@ interface AppContextValue {
   importCustomModel: (url: string, name?: string) => Promise<LocalModelSpec>;
   activateModel: (model: LocalModelSpec) => Promise<void>;
   unloadActiveModel: () => Promise<void>;
-  selectConversation: (id: string) => void;
+  selectConversation: (id: string | null) => void;
   startNewConversation: () => Promise<ConversationRecord>;
   clearActiveConversation: () => Promise<void>;
   removeConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
+  forkConversation: (messageId: string) => Promise<ConversationRecord | null>;
   refreshConversations: () => Promise<void>;
   selectWorkspace: (id: string) => Promise<void>;
   createNewWorkspace: (name: string, systemPrompt?: string) => Promise<WorkspaceRecord>;
+  renameWorkspace: (id: string, name: string) => Promise<void>;
+  deleteWorkspace: (id: string) => Promise<void>;
   updateWorkspacePrompt: (id: string, systemPrompt: string) => Promise<void>;
   updateWorkspaceSettings: (
     id: string,
@@ -122,6 +158,16 @@ interface AppContextValue {
     ragTopK: number,
     extra?: WorkspaceSettingsPatch
   ) => Promise<void>;
+  deletePromptHistoryItem: (id: string) => Promise<void>;
+  savePromptVariable: (key: string, value: string) => Promise<void>;
+  deletePromptVariable: (key: string) => Promise<void>;
+  saveSlashPreset: (input: {
+    id?: string;
+    command: string;
+    prompt: string;
+    description?: string;
+  }) => Promise<SlashPresetRecord>;
+  deleteSlashPreset: (id: string) => Promise<void>;
   attachDocumentToWorkspace: () => Promise<DocumentRecord | null>;
   attachWebUrlToWorkspace: (url: string) => Promise<DocumentRecord>;
   attachNoteToWorkspace: (title: string, content: string) => Promise<DocumentRecord>;
@@ -129,6 +175,8 @@ interface AppContextValue {
   getDocumentChunks: (documentId: string) => Promise<StoredChunkRow[]>;
   removeDocumentFromWorkspace: (documentId: string) => Promise<void>;
   addMemory: (content: string, scope?: MemoryScope) => Promise<MemoryItem>;
+  updateMemory: (memoryId: string, content: string) => Promise<void>;
+  toggleMemoryScope: (memoryId: string, nextScope: MemoryScope) => Promise<void>;
   deleteMemory: (memoryId: string) => Promise<void>;
   setExecutionMode: (mode: ExecutionMode) => Promise<void>;
   saveRemoteConfig: (config: RemoteProviderConfig) => Promise<void>;
@@ -140,7 +188,15 @@ interface AppContextValue {
   completeOnboarding: () => Promise<void>;
   reopenOnboarding: () => Promise<void>;
   setRagEnabled: (enabled: boolean) => void;
-  retrieveRagForQuery: (query: string) => Promise<{
+  setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
+  setAutoRoutingEnabled: (enabled: boolean) => Promise<void>;
+  setBiometricLockEnabled: (enabled: boolean) => Promise<void>;
+  wipeAllData: () => Promise<void>;
+  retrieveRagForQuery: (
+    query: string,
+    recentHistory?: { role: string; content: string }[],
+    maxContextChars?: number
+  ) => Promise<{
     systemContext: string;
     citations: RagCitation[];
     queryModeNoMatch: boolean;
@@ -154,6 +210,9 @@ const EXECUTION_MODE_KEY = 'execution_mode';
 const REMOTE_CONFIG_KEY = 'remote_provider_config';
 const REMOTE_CONFIGS_MAP_KEY = 'remote_configs_by_provider';
 const ONBOARDING_COMPLETE_KEY = 'onboarding_completed';
+const REASONING_EFFORT_KEY = 'reasoning_effort';
+const AUTO_ROUTING_KEY = 'auto_routing_enabled';
+const BIOMETRIC_LOCK_KEY = 'biometric_lock_enabled';
 const EMBEDDER_MODEL_ID = 'all-minilm-l6-v2-q8';
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -173,11 +232,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loadedModelId, setLoadedModelId] = useState<string | null>(null);
   const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
   const [modelLoadProgress, setModelLoadProgress] = useState(0);
+  const [localVisionReady, setLocalVisionReady] = useState(false);
+  const [reasoningEffort, setReasoningEffortState] = useState<ReasoningEffort>('medium');
+  const [autoRoutingEnabled, setAutoRoutingEnabledState] = useState(true);
+  const [biometricLockEnabled, setBiometricLockEnabledState] = useState(false);
 
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(DEFAULT_WORKSPACE_ID);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [promptHistory, setPromptHistory] = useState<PromptHistoryRecord[]>([]);
+  const [promptVariables, setPromptVariables] = useState<PromptVariableRecord[]>([]);
+  const [slashPresets, setSlashPresets] = useState<SlashPresetRecord[]>([]);
   const [isIndexingDocument, setIsIndexingDocument] = useState(false);
   const [ragEnabled, setRagEnabled] = useState(true);
 
@@ -205,26 +271,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const downloaded = listDownloadedModels(combinedCatalog);
         const wsList = await listWorkspaces();
         const initialWsId = wsList[0]?.id ?? DEFAULT_WORKSPACE_ID;
-        const [docs, mems] = await Promise.all([
+        const [docs, mems, pHist, pVars, sPresets] = await Promise.all([
           listWorkspaceDocuments(initialWsId),
           listMemories(initialWsId),
+          listPromptHistory(initialWsId),
+          listPromptVariables(),
+          listSlashPresets(),
         ]);
-        let convs = await listConversations(initialWsId);
-        if (convs.length === 0) {
-          const initial = await createConversation('New Chat', null, initialWsId);
-          convs = [initial];
-        }
-        const [savedModelId, savedMode, savedRemoteJson, savedRemoteMapJson, savedOnboarding] =
-          await Promise.all([
-            getSetting(ACTIVE_MODEL_SETTING_KEY),
-            getSetting(EXECUTION_MODE_KEY),
-            getSetting(REMOTE_CONFIG_KEY),
-            getSetting(REMOTE_CONFIGS_MAP_KEY),
-            getSetting(ONBOARDING_COMPLETE_KEY),
-          ]);
+        const convs = await listConversations(initialWsId);
+        const [
+          savedModelId,
+          savedMode,
+          savedRemoteJson,
+          savedRemoteMapJson,
+          savedOnboarding,
+          savedReasoningEffort,
+          savedAutoRouting,
+          savedBiometricLock,
+        ] = await Promise.all([
+          getSetting(ACTIVE_MODEL_SETTING_KEY),
+          getSetting(EXECUTION_MODE_KEY),
+          getSetting(REMOTE_CONFIG_KEY),
+          getSetting(REMOTE_CONFIGS_MAP_KEY),
+          getSetting(ONBOARDING_COMPLETE_KEY),
+          getSetting(REASONING_EFFORT_KEY),
+          getSetting(AUTO_ROUTING_KEY),
+          getSetting(BIOMETRIC_LOCK_KEY),
+        ]);
 
         if (!mounted) return;
         setOnboardingComplete(savedOnboarding === '1');
+        if (
+          savedReasoningEffort === 'off' ||
+          savedReasoningEffort === 'low' ||
+          savedReasoningEffort === 'medium' ||
+          savedReasoningEffort === 'high'
+        ) {
+          setReasoningEffortState(savedReasoningEffort);
+        }
+        if (savedAutoRouting === '0') {
+          setAutoRoutingEnabledState(false);
+        }
+        if (savedBiometricLock === '1') {
+          setBiometricLockEnabledState(true);
+        }
         if (savedMode === 'remote' || savedMode === 'local') {
           setExecutionModeState(savedMode);
         }
@@ -235,7 +325,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ...DEFAULT_REMOTE_CONFIG,
               ...(JSON.parse(savedRemoteJson) as RemoteProviderConfig),
             };
-            setRemoteConfig(parsedActiveRemote);
           } catch {
             // Keep default remote config if stored JSON is malformed
           }
@@ -250,10 +339,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             parsedMap = {};
           }
         }
-        if (parsedActiveRemote?.providerId && !parsedMap[parsedActiveRemote.providerId]) {
-          parsedMap = { ...parsedMap, [parsedActiveRemote.providerId]: parsedActiveRemote };
+        const hydrated = await hydrateAndMigrateRemoteSecrets(parsedActiveRemote, parsedMap);
+        if (!mounted) return;
+        if (hydrated.activeConfig) {
+          setRemoteConfig(hydrated.activeConfig);
         }
-        setRemoteConfigsByProvider(parsedMap);
+        setRemoteConfigsByProvider(hydrated.configsMap);
+        if (hydrated.migratedLegacySecrets) {
+          if (hydrated.activeConfig) {
+            await setSetting(
+              REMOTE_CONFIG_KEY,
+              JSON.stringify(stripApiKeyFromConfig(hydrated.activeConfig))
+            );
+          }
+          await setSetting(
+            REMOTE_CONFIGS_MAP_KEY,
+            JSON.stringify(stripApiKeysFromMap(hydrated.configsMap))
+          );
+        }
 
         setCustomModels(savedCustoms);
         setDownloadedModels(downloaded);
@@ -261,8 +364,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveWorkspaceId(initialWsId);
         setDocuments(docs);
         setMemories(mems);
+        setPromptHistory(pHist);
+        setPromptVariables(pVars);
+        setSlashPresets(sPresets);
         setConversations(convs);
-        setActiveConversationId(convs[0].id);
+        setActiveConversationId(null);
 
         // Render UI immediately without blocking on GGUF weight loading
         setIsReady(true);
@@ -276,10 +382,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             if (!mounted) return;
             setLoadingModelId(spec.id);
             try {
-              await llmService.loadModel(spec, info.uri, Device.totalMemory ?? null, (p) => {
-                if (mounted) setModelLoadProgress(p);
-              });
-              if (mounted) setLoadedModelId(spec.id);
+              await llmService.loadModel(
+                spec,
+                info.uri,
+                Device.totalMemory ?? null,
+                (p) => {
+                  if (mounted) setModelLoadProgress(p);
+                },
+                info.mmprojUri ?? null
+              );
+              if (mounted) {
+                setLoadedModelId(spec.id);
+                setLocalVisionReady(llmService.isVisionLoaded());
+              }
             } catch {
               // Ignore auto-load errors; user can load manually from Model Hub.
             } finally {
@@ -434,8 +549,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLoadingModelId(model.id);
       setModelLoadProgress(0);
       try {
-        await llmService.loadModel(model, info.uri, Device.totalMemory ?? null, setModelLoadProgress);
+        await llmService.loadModel(
+          model,
+          info.uri,
+          Device.totalMemory ?? null,
+          setModelLoadProgress,
+          info.mmprojUri ?? null
+        );
         setLoadedModelId(model.id);
+        setLocalVisionReady(llmService.isVisionLoaded());
         await setSetting(ACTIVE_MODEL_SETTING_KEY, model.id);
       } finally {
         setLoadingModelId(null);
@@ -448,9 +570,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const unloadActiveModel = useCallback(async () => {
     await llmService.unloadModel();
     setLoadedModelId(null);
+    setLocalVisionReady(false);
   }, []);
 
-  const selectConversation = useCallback((id: string) => {
+  const selectConversation = useCallback((id: string | null) => {
     setActiveConversationId(id);
   }, []);
 
@@ -469,17 +592,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const removeConversation = useCallback(
     async (id: string) => {
       await dbDeleteConversation(id);
-      let nextList = await listConversations(activeWorkspaceId);
-      if (nextList.length === 0) {
-        const fallback = await createConversation('New Chat', loadedModelId, activeWorkspaceId);
-        nextList = [fallback];
-      }
+      const nextList = await listConversations(activeWorkspaceId);
       setConversations(nextList);
       if (activeConversationId === id) {
-        setActiveConversationId(nextList[0].id);
+        setActiveConversationId(null);
       }
     },
-    [activeConversationId, activeWorkspaceId, loadedModelId]
+    [activeConversationId, activeWorkspaceId]
   );
 
   const renameConversation = useCallback(async (id: string, title: string) => {
@@ -491,26 +610,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   }, []);
 
+  const forkConversation = useCallback(
+    async (messageId: string) => {
+      if (!activeConversationId) return null;
+      const forked = await forkConversationFromMessage(activeConversationId, messageId);
+      setConversations((prev) => [forked, ...prev]);
+      setActiveConversationId(forked.id);
+      return forked;
+    },
+    [activeConversationId]
+  );
+
   const selectWorkspace = useCallback(
     async (workspaceId: string) => {
       setActiveWorkspaceId(workspaceId);
-      const [docs, mems, convs] = await Promise.all([
+      const [docs, mems, convs, pHist] = await Promise.all([
         listWorkspaceDocuments(workspaceId),
         listMemories(workspaceId),
         listConversations(workspaceId),
+        listPromptHistory(workspaceId),
       ]);
       setDocuments(docs);
       setMemories(mems);
-      if (convs.length === 0) {
-        const initial = await createConversation('New Chat', loadedModelId, workspaceId);
-        setConversations([initial]);
-        setActiveConversationId(initial.id);
-      } else {
-        setConversations(convs);
-        setActiveConversationId(convs[0].id);
-      }
+      setPromptHistory(pHist);
+      setConversations(convs);
+      setActiveConversationId(null);
     },
-    [loadedModelId]
+    []
   );
 
   const createNewWorkspace = useCallback(
@@ -523,12 +649,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [selectWorkspace]
   );
 
-  const updateWorkspacePrompt = useCallback(async (id: string, systemPrompt: string) => {
-    await updateWorkspaceSystemPrompt(id, systemPrompt);
+  const renameWorkspace = useCallback(async (id: string, name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    await dbRenameWorkspace(id, clean);
     setWorkspaces((prev) =>
-      prev.map((w) => (w.id === id ? { ...w, system_prompt: systemPrompt } : w))
+      prev.map((w) => (w.id === id ? { ...w, name: clean, updated_at: Date.now() } : w))
     );
   }, []);
+
+  const deleteWorkspace = useCallback(
+    async (id: string) => {
+      await dbDeleteWorkspace(id);
+      const remaining = workspaces.filter((w) => w.id !== id);
+      setWorkspaces(remaining);
+      if (activeWorkspaceId === id && remaining[0]) {
+        await selectWorkspace(remaining[0].id);
+      }
+    },
+    [activeWorkspaceId, selectWorkspace, workspaces]
+  );
+
+  const updateWorkspacePrompt = useCallback(
+    async (id: string, systemPrompt: string) => {
+      await updateWorkspaceSystemPrompt(id, systemPrompt);
+      setWorkspaces((prev) =>
+        prev.map((w) => (w.id === id ? { ...w, system_prompt: systemPrompt } : w))
+      );
+      if (id === activeWorkspaceId) {
+        setPromptHistory(await listPromptHistory(id));
+      }
+    },
+    [activeWorkspaceId]
+  );
 
   const updateWorkspaceSettings = useCallback(
     async (
@@ -561,13 +714,63 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 chat_mode: extra?.chatMode ?? w.chat_mode ?? 'chat',
                 similarity_threshold: clampedThreshold ?? w.similarity_threshold ?? 0.15,
                 history_window: clampedWindow ?? w.history_window ?? 12,
+                query_refusal_response:
+                  extra?.queryRefusalResponse !== undefined
+                    ? extra.queryRefusalResponse
+                    : w.query_refusal_response,
+                suggested_prompts_json:
+                  extra?.suggestedPromptsJson !== undefined
+                    ? extra.suggestedPromptsJson
+                    : w.suggested_prompts_json,
+                provider_override_json:
+                  extra?.providerOverrideJson !== undefined
+                    ? extra.providerOverrideJson
+                    : w.provider_override_json,
               }
             : w
         )
       );
+      if (id === activeWorkspaceId) {
+        setPromptHistory(await listPromptHistory(id));
+      }
+    },
+    [activeWorkspaceId]
+  );
+
+  const deletePromptHistoryItem = useCallback(async (id: string) => {
+    await dbDeletePromptHistoryItem(id);
+    setPromptHistory((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const savePromptVariable = useCallback(async (key: string, value: string) => {
+    const saved = await dbUpsertPromptVariable(key, value);
+    setPromptVariables((prev) => {
+      const filtered = prev.filter((v) => v.key !== saved.key);
+      return [...filtered, saved].sort((a, b) => a.key.localeCompare(b.key));
+    });
+  }, []);
+
+  const deletePromptVariable = useCallback(async (key: string) => {
+    await dbDeletePromptVariable(key);
+    setPromptVariables((prev) => prev.filter((v) => v.key !== key));
+  }, []);
+
+  const saveSlashPreset = useCallback(
+    async (input: { id?: string; command: string; prompt: string; description?: string }) => {
+      const saved = await dbUpsertSlashPreset(input);
+      setSlashPresets((prev) => {
+        const filtered = prev.filter((p) => p.id !== saved.id && p.command !== saved.command);
+        return [...filtered, saved].sort((a, b) => a.command.localeCompare(b.command));
+      });
+      return saved;
     },
     []
   );
+
+  const deleteSlashPreset = useCallback(async (id: string) => {
+    await dbDeleteSlashPreset(id);
+    setSlashPresets((prev) => prev.filter((p) => p.id !== id));
+  }, []);
 
   const indexParsedDocument = useCallback(
     async (parsed: ParsedLocalDocument, sourceType: DocumentSourceType): Promise<DocumentRecord> => {
@@ -670,6 +873,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [activeWorkspaceId]
   );
 
+  const updateMemory = useCallback(async (memoryId: string, content: string) => {
+    const clean = content.trim();
+    if (!clean) return;
+    await dbUpdateMemoryRecord(memoryId, clean);
+    setMemories((prev) => prev.map((m) => (m.id === memoryId ? { ...m, content: clean } : m)));
+  }, []);
+
+  const toggleMemoryScope = useCallback(
+    async (memoryId: string, nextScope: MemoryScope) => {
+      await dbToggleMemoryScope(memoryId, nextScope, activeWorkspaceId);
+      setMemories((prev) =>
+        prev.map((m) =>
+          m.id === memoryId
+            ? { ...m, scope: nextScope, workspace_id: nextScope === 'global' ? null : activeWorkspaceId }
+            : m
+        )
+      );
+    },
+    [activeWorkspaceId]
+  );
+
   const deleteMemory = useCallback(async (memoryId: string) => {
     await deleteMemoryRecord(memoryId);
     setMemories((prev) => prev.filter((m) => m.id !== memoryId));
@@ -683,14 +907,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const saveRemoteConfig = useCallback(async (config: RemoteProviderConfig) => {
     const pid: RemoteProviderId = config.providerId ?? 'ollama';
     const entry: RemoteProviderConfig = { ...config, providerId: pid };
+    await setProviderApiKey(pid, entry.apiKey ?? '');
     setRemoteConfig(entry);
     setRemoteConfigsByProvider((prev) => {
       const next = { ...prev, [pid]: entry };
-      void setSetting(REMOTE_CONFIGS_MAP_KEY, JSON.stringify(next));
+      void setSetting(REMOTE_CONFIGS_MAP_KEY, JSON.stringify(stripApiKeysFromMap(next)));
       return next;
     });
-    await setSetting(REMOTE_CONFIG_KEY, JSON.stringify(entry));
+    await setSetting(REMOTE_CONFIG_KEY, JSON.stringify(stripApiKeyFromConfig(entry)));
   }, []);
+
+  const hasActiveDownloads = Object.values(downloads).some((d) => !d.isPaused);
+  useEffect(() => {
+    const tag = 'infinity-background-io';
+    if (isIndexingDocument || hasActiveDownloads) {
+      void activateKeepAwakeAsync(tag).catch(() => {});
+    } else {
+      void deactivateKeepAwake(tag).catch(() => {});
+    }
+    return () => {
+      void deactivateKeepAwake(tag).catch(() => {});
+    };
+  }, [hasActiveDownloads, isIndexingDocument]);
 
   const fetchRemoteModels = useCallback(
     async (baseUrl: string, apiKey?: string, providerId?: RemoteProviderId) => {
@@ -711,10 +949,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await setSetting(ONBOARDING_COMPLETE_KEY, '0');
   }, []);
 
+  const setReasoningEffort = useCallback(async (effort: ReasoningEffort) => {
+    setReasoningEffortState(effort);
+    await setSetting(REASONING_EFFORT_KEY, effort);
+  }, []);
+
+  const setAutoRoutingEnabled = useCallback(async (enabled: boolean) => {
+    setAutoRoutingEnabledState(enabled);
+    await setSetting(AUTO_ROUTING_KEY, enabled ? '1' : '0');
+  }, []);
+
+  const setBiometricLockEnabled = useCallback(async (enabled: boolean) => {
+    setBiometricLockEnabledState(enabled);
+    await setSetting(BIOMETRIC_LOCK_KEY, enabled ? '1' : '0');
+  }, []);
+
+  const wipeAllData = useCallback(async () => {
+    await Promise.all([wipeAllWorkspaceData(), clearAllProviderApiKeys()]);
+    const wsList = await listWorkspaces();
+    const fallbackWsId = wsList[0]?.id ?? DEFAULT_WORKSPACE_ID;
+    setWorkspaces(wsList);
+    setActiveWorkspaceId(fallbackWsId);
+    setDocuments([]);
+    setMemories([]);
+    setPromptHistory([]);
+    setPromptVariables([]);
+    setConversations([]);
+    setActiveConversationId(null);
+    setRemoteConfig(DEFAULT_REMOTE_CONFIG);
+    setRemoteConfigsByProvider({});
+    setRemoteModels([]);
+    setExecutionModeState('local');
+    setBiometricLockEnabledState(false);
+  }, []);
+
   const retrieveRagForQuery = useCallback(
-    async (query: string) => {
-      const activeDocs = documents.filter((d) => d.is_pinned !== 0);
-      if (!ragEnabled || activeDocs.length === 0) {
+    async (
+      query: string,
+      recentHistory?: { role: string; content: string }[],
+      maxContextChars = 4800
+    ) => {
+      if (!ragEnabled || documents.length === 0) {
         return { systemContext: '', citations: [], queryModeNoMatch: false };
       }
 
@@ -737,12 +1012,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const citations = retrieveTopChunks(query, chunks, queryVec, topK, minScore);
+      const pinnedDocIds = new Set(
+        documents.filter((d) => d.is_pinned === 1).map((d) => d.id)
+      );
+      const historyHints = extractHistoryCitationHints(recentHistory ?? []);
+
+      const citations = retrieveTopChunks(query, chunks, queryVec, topK, minScore, {
+        pinnedDocIds,
+        historyHints,
+      });
       if (chatMode === 'query' && citations.length === 0) {
         return { systemContext: '', citations: [], queryModeNoMatch: true };
       }
 
-      const systemContext = buildRagSystemContext(chunks, citations, chatMode);
+      const systemContext = buildRagSystemContext(chunks, citations, chatMode, maxContextChars);
       return { systemContext, citations, queryModeNoMatch: false };
     },
     [activeWorkspaceId, documents, downloadedModels, ragEnabled, workspaces]
@@ -763,10 +1046,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loadedModelId,
         loadingModelId,
         modelLoadProgress,
+        localVisionReady,
+        reasoningEffort,
+        autoRoutingEnabled,
+        biometricLockEnabled,
         workspaces,
         activeWorkspaceId,
         documents,
         memories,
+        promptHistory,
+        promptVariables,
+        slashPresets,
         isIndexingDocument,
         ragEnabled,
         conversations,
@@ -785,11 +1075,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         clearActiveConversation,
         removeConversation,
         renameConversation,
+        forkConversation,
         refreshConversations,
         selectWorkspace,
         createNewWorkspace,
+        renameWorkspace,
+        deleteWorkspace,
         updateWorkspacePrompt,
         updateWorkspaceSettings,
+        deletePromptHistoryItem,
+        savePromptVariable,
+        deletePromptVariable,
+        saveSlashPreset,
+        deleteSlashPreset,
         attachDocumentToWorkspace,
         attachWebUrlToWorkspace,
         attachNoteToWorkspace,
@@ -797,6 +1095,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         getDocumentChunks,
         removeDocumentFromWorkspace,
         addMemory,
+        updateMemory,
+        toggleMemoryScope,
         deleteMemory,
         setExecutionMode,
         saveRemoteConfig,
@@ -804,6 +1104,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         completeOnboarding,
         reopenOnboarding,
         setRagEnabled,
+        setReasoningEffort,
+        setAutoRoutingEnabled,
+        setBiometricLockEnabled,
+        wipeAllData,
         retrieveRagForQuery,
       }}>
       {children}

@@ -11,6 +11,30 @@ export interface HfGgufFile {
   quantLabel: string;
 }
 
+const HF_FETCH_TIMEOUT_MS = 12_000;
+
+async function fetchHfJson(url: string, errorContext: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HF_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`${errorContext} (HTTP ${res.status}).`);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Hugging Face request timed out. Check your internet connection.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function extractQuantLabel(filename: string): string {
   const match = filename.match(/(IQ\d_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|F16|BF16)/i);
   return match ? match[1].toUpperCase() : 'GGUF';
@@ -52,20 +76,12 @@ export async function searchHuggingFaceGguf(query: string): Promise<HfModelHit[]
   const q = query.trim();
   if (!q) return [];
   const url = `https://huggingface.co/api/models?search=${encodeURIComponent(q)}&filter=gguf&sort=downloads&direction=-1&limit=8`;
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!res.ok) {
-    throw new Error(`Hugging Face returned HTTP ${res.status}.`);
-  }
-  const json: unknown = await res.json();
+  const json = await fetchHfJson(url, 'Hugging Face search failed');
   return parseHfSearchResults(json);
 }
 
 export async function listHfRepoGgufFiles(repoId: string): Promise<HfGgufFile[]> {
   const url = `https://huggingface.co/api/models/${repoId}/tree/main`;
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!res.ok) {
-    throw new Error(`Could not list GGUF files (${res.status}).`);
-  }
-  const json: unknown = await res.json();
+  const json = await fetchHfJson(url, 'Could not list GGUF files');
   return parseHfRepoGgufFiles(repoId, json);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
 let cachedReducedMotion = false;
@@ -51,12 +51,5 @@ export const resetReducedMotionForTest = (): void => {
 };
 
 export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState<boolean>(() => cachedReducedMotion);
-
-  useEffect(() => {
-    setReduced(cachedReducedMotion);
-    return subscribeReducedMotion(setReduced);
-  }, []);
-
-  return reduced;
+  return useSyncExternalStore(subscribeReducedMotion, getReducedMotionSnapshot, () => false);
 }

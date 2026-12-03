@@ -27,13 +27,19 @@
   --bg-carbon: #0d0d10;
   --bg-elevated: #16161b;
   --silver-border: rgba(255, 255, 255, 0.08);
-  --silver-rim: rgba(255, 255, 255, 0.18);
+  --silver-hairline: rgba(255, 255, 255, 0.055);
+  --silver-rim: rgba(255, 255, 255, 0.16);
   --text-platinum: #f4f4f5;
   --text-chrome: #a1a1aa;
   --text-graphite: #71717a;
   --safe-top: max(16px, env(safe-area-inset-top, 0px));
   --safe-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   color-scheme: dark;
+}
+
+::selection {
+  background: rgba(244, 244, 245, 0.22);
+  color: #f4f4f5;
 }
 
 html,

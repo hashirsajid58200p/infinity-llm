@@ -13,6 +13,7 @@ export interface DownloadedModelInfo {
   modelId: string;
   uri: string;
   sizeBytes: number;
+  mmprojUri?: string;
 }
 
 const activeDownloads = new Map<string, DownloadTask>();
@@ -41,6 +42,21 @@ export function getModelFile(model: LocalModelSpec): File {
   return new File(dir, model.filename);
 }
 
+export function getMmprojFile(model: LocalModelSpec): File | null {
+  if (!model.mmprojFilename) return null;
+  const dir = ensureModelsDirectory();
+  return new File(dir, model.mmprojFilename);
+}
+
+export function getDownloadedMmprojUri(model: LocalModelSpec): string | null {
+  if (Platform.OS === 'web') return null;
+  const file = getMmprojFile(model);
+  if (!file || !file.exists) return null;
+  const info = file.info();
+  if (!isDownloadedModelValid(info.size, model.mmprojSizeBytes ?? 0)) return null;
+  return file.uri;
+}
+
 function getPartialModelFile(model: LocalModelSpec): File {
   const dir = ensureModelsDirectory();
   return new File(dir, `${model.filename}.part`);
@@ -67,10 +83,12 @@ export function listDownloadedModels(
     if (file.exists) {
       const info = file.info();
       if (isDownloadedModelValid(info.size, spec.sizeBytes)) {
+        const mmprojUri = getDownloadedMmprojUri(spec) ?? undefined;
         result.set(spec.id, {
           modelId: spec.id,
           uri: file.uri,
           sizeBytes: info.size ?? spec.sizeBytes,
+          mmprojUri,
         });
       }
     }
@@ -113,11 +131,27 @@ async function runDownloadTask(
     }
     file.move(destination);
     pausedStates.delete(model.id);
+
+    let mmprojUri = getDownloadedMmprojUri(model) ?? undefined;
+    if (model.mmprojDownloadUrl && model.mmprojFilename && !mmprojUri) {
+      const mmprojDest = getMmprojFile(model);
+      if (mmprojDest) {
+        if (mmprojDest.exists) mmprojDest.delete();
+        const mmprojTask = File.createDownloadTask(model.mmprojDownloadUrl, mmprojDest);
+        const downloadedMmproj = await mmprojTask.downloadAsync();
+        if (downloadedMmproj?.exists) {
+          mmprojUri = downloadedMmproj.uri;
+        }
+        mmprojTask.release();
+      }
+    }
+
     const finalInfo = destination.info();
     return {
       modelId: model.id,
       uri: destination.uri,
       sizeBytes: finalInfo.size ?? info.size ?? model.sizeBytes,
+      mmprojUri,
     };
   } catch (err) {
     pausedStates.delete(model.id);
@@ -219,5 +253,9 @@ export function deleteDownloadedModel(model: LocalModelSpec): void {
   const partFile = getPartialModelFile(model);
   if (partFile.exists) {
     partFile.delete();
+  }
+  const mmprojFile = getMmprojFile(model);
+  if (mmprojFile?.exists) {
+    mmprojFile.delete();
   }
 }

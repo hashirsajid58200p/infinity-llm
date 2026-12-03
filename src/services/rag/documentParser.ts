@@ -328,7 +328,7 @@ export async function fetchAndParseWebUrl(rawUrl: string): Promise<ParsedLocalDo
       throw new Error(`Page returned HTTP ${res.status}.`);
     }
     const contentType = res.headers.get('content-type') ?? 'text/plain';
-    const rawBody = await res.text();
+    const rawBody = (await res.text()).slice(0, 500_000);
     const isHtml = contentType.includes('html') || /<html[\s>]/i.test(rawBody);
     const { title, text } = isHtml
       ? extractTextFromHtml(rawBody)

@@ -1,24 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  Brain,
-  Check,
-  ChevronDown,
-  FileText,
-  FolderOpen,
-  Globe,
-  MessageSquare,
-  Paperclip,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  Search,
-  SlidersHorizontal,
-  StickyNote,
-  Trash2,
-  X,
-} from 'lucide-react';
-
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/animate-ui/components/radix/dropdown-menu';
 import {
   Sheet,
   SheetContent,
@@ -26,470 +12,283 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/animate-ui/components/radix/sheet';
-import { DEFAULT_SYSTEM_PROMPT } from '@/constants/prompts';
-import type {
-  ConversationRecord,
-  DocumentRecord,
-  WorkspaceChatMode,
-  WorkspaceRecord,
-} from '@/db/database';
-import type { MemoryItem, MemoryScope } from '@/services/memoryService';
-import type { StoredChunkRow } from '@/services/rag/vectorSearch';
+import { AutoHeight } from '@/components/animate-ui/primitives/effects/auto-height';
+import type { ConversationRecord, WorkspaceRecord } from '@/db/database';
+import { IconifyIcon } from '@/dom/components/icons/IconifyIcons';
+import type { SettingsHubTab } from '@/dom/screens/ModelHubView';
 
 interface HistorySheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaces: WorkspaceRecord[];
   activeWorkspaceId: string;
-  documents: DocumentRecord[];
-  memories: MemoryItem[];
-  isIndexingDocument: boolean;
+  documentsCount: number;
+  memoriesCount: number;
   conversations: ConversationRecord[];
   activeConversationId: string | null;
+  engineLabel?: string;
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: (name: string) => void;
-  onUpdateWorkspaceSettings: (
-    workspaceId: string,
-    systemPrompt: string,
-    temperature: number,
-    ragTopK: number,
-    extra?: {
-      chatMode?: WorkspaceChatMode;
-      similarityThreshold?: number;
-      historyWindow?: number;
-    }
-  ) => void;
-  onAttachDocument: () => void;
-  onAttachWebUrl: (url: string) => Promise<void>;
-  onAttachNote: (title: string, content: string) => Promise<void>;
-  onToggleDocumentPin: (docId: string, pinned: boolean) => void;
-  onGetDocumentChunks: (docId: string) => Promise<StoredChunkRow[]>;
-  onDeleteDocument: (docId: string) => void;
-  onAddMemory: (content: string, scope: MemoryScope) => void;
-  onDeleteMemory: (memoryId: string) => void;
   onSelect: (id: string) => void;
   onNewChat: () => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  onOpenSettingsTab: (tab: SettingsHubTab) => void;
+  onHaptic?: (type: 'tick' | 'pulse' | 'stamp' | 'selection') => void;
 }
-
-type DrawerTab = 'threads' | 'docs' | 'memory';
 
 export function HistorySheet({
   open,
   onOpenChange,
   workspaces,
   activeWorkspaceId,
-  documents,
-  memories,
-  isIndexingDocument,
+  documentsCount,
+  memoriesCount,
   conversations,
   activeConversationId,
+  engineLabel = 'Private Local Workspace',
   onSelectWorkspace,
   onCreateWorkspace,
-  onUpdateWorkspaceSettings,
-  onAttachDocument,
-  onAttachWebUrl,
-  onAttachNote,
-  onToggleDocumentPin,
-  onGetDocumentChunks,
-  onDeleteDocument,
-  onAddMemory,
-  onDeleteMemory,
   onSelect,
   onNewChat,
   onRename,
   onDelete,
+  onOpenSettingsTab,
+  onHaptic,
 }: HistorySheetProps) {
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>('threads');
-  const [newWsName, setNewWsName] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [wsOpen, setWsOpen] = useState(false);
   const [creatingWs, setCreatingWs] = useState(false);
-  const [editingPrompt, setEditingPrompt] = useState(false);
-  const [promptDraft, setPromptDraft] = useState('');
-  const [tempDraft, setTempDraft] = useState(0.7);
-  const [topKDraft, setTopKDraft] = useState(4);
-  const [chatModeDraft, setChatModeDraft] = useState<WorkspaceChatMode>('chat');
-  const [thresholdDraft, setThresholdDraft] = useState(0.15);
-  const [historyWindowDraft, setHistoryWindowDraft] = useState(12);
-  const [promptSaved, setPromptSaved] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [newMemoryText, setNewMemoryText] = useState('');
-  const [memoryScope, setMemoryScope] = useState<MemoryScope>('workspace');
-  const [addingMemory, setAddingMemory] = useState(false);
-  const [docInputMode, setDocInputMode] = useState<'none' | 'url' | 'note'>('none');
-  const [webUrlDraft, setWebUrlDraft] = useState('');
-  const [noteTitleDraft, setNoteTitleDraft] = useState('');
-  const [noteBodyDraft, setNoteBodyDraft] = useState('');
-  const [docFormError, setDocFormError] = useState<string | null>(null);
-  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
-  const [previewChunks, setPreviewChunks] = useState<StoredChunkRow[]>([]);
-  const [loadingChunks, setLoadingChunks] = useState(false);
-  const [threadQuery, setThreadQuery] = useState('');
+  const [newWsName, setNewWsName] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
 
-  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
+  const activeWorkspace =
+    workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
 
-  useEffect(() => {
-    setPromptDraft(activeWorkspace?.system_prompt ?? DEFAULT_SYSTEM_PROMPT);
-    setTempDraft(activeWorkspace?.temperature ?? 0.7);
-    setTopKDraft(activeWorkspace?.rag_top_k ?? 4);
-    setChatModeDraft(activeWorkspace?.chat_mode ?? 'chat');
-    setThresholdDraft(activeWorkspace?.similarity_threshold ?? 0.15);
-    setHistoryWindowDraft(activeWorkspace?.history_window ?? 12);
-    setPromptSaved(false);
-    setPreviewDocId(null);
-    setPreviewChunks([]);
-  }, [
-    activeWorkspace?.id,
-    activeWorkspace?.system_prompt,
-    activeWorkspace?.temperature,
-    activeWorkspace?.rag_top_k,
-    activeWorkspace?.chat_mode,
-    activeWorkspace?.similarity_threshold,
-    activeWorkspace?.history_window,
-  ]);
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter((c) => c.title.toLowerCase().includes(q));
+  }, [conversations, searchQuery]);
+
+  const jumpSettings = (tab: SettingsHubTab) => {
+    onHaptic?.('tick');
+    onOpenChange(false);
+    onOpenSettingsTab(tab);
+  };
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="left"
-        className="flex h-dvh w-[88vw] max-w-[360px] flex-col border-r border-white/[0.08] bg-[#0D0D10] p-0 text-[#F4F4F5]">
-        <SheetHeader className="shrink-0 border-b border-white/[0.08] px-4 pb-3 pt-[var(--safe-top)] text-left">
-          <div className="flex items-center justify-between pr-8">
-            <SheetTitle className="text-base font-semibold text-[#F4F4F5]">
-              Workspaces
-            </SheetTitle>
-            <button
-              type="button"
-              onClick={() => {
-                onNewChat();
-                onOpenChange(false);
-              }}
-              className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-[#F4F4F5] px-2.5 text-xs font-semibold text-[#050507] transition-colors hover:bg-white">
-              <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-              New chat
-            </button>
-          </div>
-          <SheetDescription className="text-xs text-[#71717A]">
-            Switch workspaces or manage threads, files, and memory.
-          </SheetDescription>
-
-          {/* Workspace Selector */}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {workspaces.map((ws) => {
-              const active = ws.id === activeWorkspaceId;
-              return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  onClick={() => onSelectWorkspace(ws.id)}
-                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-white/25 bg-white/15 text-[#F4F4F5]'
-                      : 'border-white/[0.08] bg-[#16161B] text-[#A1A1AA] hover:text-[#F4F4F5]'
-                  }`}>
-                  <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.65} />
-                  {ws.name}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setCreatingWs((prev) => !prev)}
-              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-dashed border-white/15 px-2.5 text-xs text-[#A1A1AA] hover:text-[#F4F4F5]">
-              <Plus className="h-3 w-3" strokeWidth={1.75} />
-              Workspace
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditingPrompt((prev) => !prev)}
-              className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 text-xs transition-colors ${
-                editingPrompt
-                  ? 'border-white/25 bg-white/10 text-[#F4F4F5]'
-                  : 'border-white/[0.08] bg-[#16161B] text-[#A1A1AA] hover:text-[#F4F4F5]'
-              }`}>
-              <SlidersHorizontal className="h-3 w-3" strokeWidth={1.65} />
-              Prompt
-            </button>
-          </div>
-
-          {creatingWs && (
-            <div className="mt-2 flex gap-1.5">
-              <input
-                type="text"
-                placeholder="Workspace name"
-                value={newWsName}
-                onChange={(e) => setNewWsName(e.target.value)}
-                className="min-h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#16161B] px-2.5 text-xs text-[#F4F4F5] outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (newWsName.trim()) {
-                    onCreateWorkspace(newWsName.trim());
-                    setNewWsName('');
-                    setCreatingWs(false);
-                  }
-                }}
-                className="min-h-9 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507]">
-                Add
-              </button>
-            </div>
-          )}
-
-          {editingPrompt && (
-            <div className="mt-2 flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-[#A1A1AA]">
-                  Workspace settings ({activeWorkspace?.name ?? 'Workspace'})
-                </span>
-                <div className="inline-flex rounded-lg border border-white/10 bg-[#0D0D10] p-0.5">
-                  {(['chat', 'query'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => {
-                        setChatModeDraft(mode);
-                        setPromptSaved(false);
-                      }}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium capitalize transition-colors ${
-                        chatModeDraft === mode
-                          ? 'bg-[#F4F4F5] text-[#050507]'
-                          : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                      }`}>
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <textarea
-                rows={3}
-                value={promptDraft}
-                onChange={(e) => {
-                  setPromptDraft(e.target.value);
-                  setPromptSaved(false);
-                }}
-                className="w-full resize-none rounded-lg border border-white/10 bg-[#0D0D10] p-2 text-xs leading-relaxed text-[#F4F4F5] outline-none focus:border-white/25"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
-                  <span className="flex justify-between tabular-nums">
-                    <span>Temperature</span>
-                    <span className="text-[#F4F4F5]">{tempDraft.toFixed(1)}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1.5"
-                    step="0.1"
-                    value={tempDraft}
-                    onChange={(e) => {
-                      setTempDraft(Number(e.target.value));
-                      setPromptSaved(false);
-                    }}
-                    className="w-full accent-[#F4F4F5]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
-                  <span className="flex justify-between tabular-nums">
-                    <span>RAG top-K</span>
-                    <span className="text-[#F4F4F5]">{topKDraft}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min="1"
-                    max="8"
-                    step="1"
-                    value={topKDraft}
-                    onChange={(e) => {
-                      setTopKDraft(Number(e.target.value));
-                      setPromptSaved(false);
-                    }}
-                    className="w-full accent-[#F4F4F5]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
-                  <span className="flex justify-between tabular-nums">
-                    <span>Min similarity</span>
-                    <span className="text-[#F4F4F5]">{thresholdDraft.toFixed(2)}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="0.8"
-                    step="0.05"
-                    value={thresholdDraft}
-                    onChange={(e) => {
-                      setThresholdDraft(Number(e.target.value));
-                      setPromptSaved(false);
-                    }}
-                    className="w-full accent-[#F4F4F5]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-[11px] text-[#A1A1AA]">
-                  <span className="flex justify-between tabular-nums">
-                    <span>History turns</span>
-                    <span className="text-[#F4F4F5]">{historyWindowDraft}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min="4"
-                    max="24"
-                    step="2"
-                    value={historyWindowDraft}
-                    onChange={(e) => {
-                      setHistoryWindowDraft(Number(e.target.value));
-                      setPromptSaved(false);
-                    }}
-                    className="w-full accent-[#F4F4F5]"
-                  />
-                </label>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPromptDraft(DEFAULT_SYSTEM_PROMPT);
-                    setTempDraft(0.7);
-                    setTopKDraft(4);
-                    setChatModeDraft('chat');
-                    setThresholdDraft(0.15);
-                    setHistoryWindowDraft(12);
-                    setPromptSaved(false);
-                  }}
-                  className="text-[11px] text-[#71717A] hover:text-[#F4F4F5]">
-                  Reset default
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateWorkspaceSettings(
-                      activeWorkspaceId,
-                      promptDraft.trim() || DEFAULT_SYSTEM_PROMPT,
-                      tempDraft,
-                      topKDraft,
-                      {
-                        chatMode: chatModeDraft,
-                        similarityThreshold: thresholdDraft,
-                        historyWindow: historyWindowDraft,
-                      }
-                    );
-                    setPromptSaved(true);
-                    setTimeout(() => setPromptSaved(false), 1800);
-                  }}
-                  className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507]">
-                  {promptSaved ? (
-                    <>
-                      <Check className="h-3 w-3" strokeWidth={2} />
-                      Saved
-                    </>
-                  ) : (
-                    'Save'
-                  )}
-                </button>
-              </div>
-            </div>
-          )}
+        showCloseButton={false}
+        className="flex h-full w-[min(340px,86vw)] flex-col border-r border-white/[0.07] bg-[#08080B] p-0 text-[#F4F4F5]">
+        <SheetHeader className="sr-only">
+          <SheetTitle>Navigation Drawer</SheetTitle>
+          <SheetDescription>Workspaces, chats, and settings</SheetDescription>
         </SheetHeader>
 
-        {/* Drawer Tabs */}
-        <div
-          role="tablist"
-          aria-label="Workspace sections"
-          className="flex shrink-0 border-b border-white/[0.08] px-2">
-          {(
-            [
-              { id: 'threads', label: `Threads (${conversations.length})` },
-              { id: 'docs', label: `Docs (${documents.length})` },
-              { id: 'memory', label: `Memory (${memories.length})` },
-            ] as const
-          ).map((t) => {
-            const selected = drawerTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setDrawerTab(t.id)}
-                className={`relative min-h-10 flex-1 tabular-nums text-xs font-medium transition-colors ${
-                  selected ? 'text-[#F4F4F5]' : 'text-[#71717A] hover:text-[#A1A1AA]'
-                }`}>
-                {t.label}
-                {selected && (
-                  <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-[#F4F4F5]" />
-                )}
-              </button>
-            );
-          })}
+        {/* Top Row: Brand + New Chat */}
+        <div className="flex shrink-0 items-center justify-between px-4 pt-[max(14px,var(--safe-top))] pb-2">
+          <span className="text-[19px] font-semibold tracking-tight text-[#F4F4F5]">
+            Infinity
+          </span>
+          <button
+            type="button"
+            aria-label="New chat"
+            onClick={() => {
+              onHaptic?.('selection');
+              onNewChat();
+              onOpenChange(false);
+            }}
+            className="inline-grid h-9 w-9 place-items-center rounded-full text-[#D4D4D8] transition-colors hover:bg-white/[0.08] hover:text-[#F4F4F5] active:scale-95">
+            <IconifyIcon name="compose" className="h-[18px] w-[18px]" />
+          </button>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 pb-[var(--safe-bottom)]">
-          {drawerTab === 'threads' && (
-            <div className="flex flex-col gap-2">
-              {conversations.length > 1 && (
-                <div className="relative">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717A]"
-                    strokeWidth={1.65}
-                  />
-                  <input
-                    type="text"
-                    value={threadQuery}
-                    onChange={(e) => setThreadQuery(e.target.value)}
-                    placeholder="Search threads..."
-                    className="min-h-9 w-full rounded-xl border border-white/10 bg-[#16161B] pl-8 pr-8 text-xs text-[#F4F4F5] placeholder-[#71717A] outline-none focus:border-white/25"
-                  />
-                  {threadQuery && (
+        {/* Search Chats Pill */}
+        <div className="shrink-0 px-4 pt-1 pb-2">
+          <div className="flex h-10 items-center gap-2 rounded-full border border-white/[0.07] bg-[#101015] px-3.5">
+            <IconifyIcon name="search" className="h-4 w-4 shrink-0 text-[#71717A]" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats..."
+              className="w-full bg-transparent text-[13px] text-[#F4F4F5] outline-none placeholder:text-[#71717A]"
+            />
+          </div>
+        </div>
+
+        {/* Clean Navigation Items + Workspace Switcher */}
+        <div className="shrink-0 space-y-0.5 px-2.5 pt-1 pb-2">
+          <button
+            type="button"
+            onClick={() => {
+              onHaptic?.('tick');
+              setWsOpen((v) => !v);
+            }}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.05]">
+            <span className="flex items-center gap-3">
+              <IconifyIcon name="folder" className="h-4 w-4 text-[#A1A1AA]" />
+              <span className="truncate">{activeWorkspace?.name ?? 'Personal'}</span>
+            </span>
+            <IconifyIcon
+              name="chevronDown"
+              className={`h-4 w-4 text-[#71717A] transition-transform ${
+                wsOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <AutoHeight deps={[wsOpen, creatingWs, workspaces.length]}>
+            {wsOpen ? (
+              <div className="mx-2 mb-1 space-y-1 rounded-2xl border border-white/[0.06] bg-[#0D0D12] p-1.5">
+                {workspaces.map((ws) => {
+                  const selected = ws.id === activeWorkspaceId;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => {
+                        onHaptic?.('selection');
+                        onSelectWorkspace(ws.id);
+                        setWsOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-[12.5px] transition-colors ${
+                        selected
+                          ? 'bg-white/[0.09] font-medium text-[#F4F4F5]'
+                          : 'text-[#A1A1AA] hover:bg-white/[0.04] hover:text-[#F4F4F5]'
+                      }`}>
+                      <span className="truncate">{ws.name}</span>
+                      {selected ? <IconifyIcon name="check" className="h-3.5 w-3.5 text-[#F4F4F5]" /> : null}
+                    </button>
+                  );
+                })}
+                {creatingWs ? (
+                  <div className="flex gap-1.5 pt-1">
+                    <input
+                      value={newWsName}
+                      onChange={(e) => setNewWsName(e.target.value)}
+                      placeholder="Workspace name"
+                      className="h-8 flex-1 rounded-lg border border-white/10 bg-[#050507] px-2.5 text-xs text-[#F4F4F5] outline-none"
+                    />
                     <button
                       type="button"
-                      aria-label="Clear search"
-                      onClick={() => setThreadQuery('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#F4F4F5]">
-                      <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      disabled={!newWsName.trim()}
+                      onClick={() => {
+                        if (!newWsName.trim()) return;
+                        onCreateWorkspace(newWsName.trim());
+                        setNewWsName('');
+                        setCreatingWs(false);
+                        setWsOpen(false);
+                      }}
+                      className="h-8 rounded-lg bg-[#F4F4F5] px-2.5 text-[11px] font-semibold text-[#050507] disabled:opacity-40">
+                      Add
                     </button>
-                  )}
-                </div>
-              )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCreatingWs(true)}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[12px] text-[#71717A] hover:text-[#F4F4F5]">
+                    <IconifyIcon name="plus" className="h-3.5 w-3.5" />
+                    <span>New workspace</span>
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </AutoHeight>
 
-              {conversations
-                .filter((c) =>
-                  !threadQuery.trim()
-                    ? true
-                    : c.title.toLowerCase().includes(threadQuery.trim().toLowerCase())
-                )
-                .map((conv) => {
+          <button
+            type="button"
+            onClick={() => jumpSettings('knowledge')}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.05]">
+            <span className="flex items-center gap-3">
+              <IconifyIcon name="library" className="h-4 w-4 text-[#A1A1AA]" />
+              <span>Knowledge Library</span>
+            </span>
+            {documentsCount > 0 ? (
+              <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-[#A1A1AA]">
+                {documentsCount}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jumpSettings('workspace')}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.05]">
+            <IconifyIcon name="sliders" className="h-4 w-4 text-[#A1A1AA]" />
+            <span>Prompt & Tuning</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jumpSettings('memory')}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.05]">
+            <span className="flex items-center gap-3">
+              <IconifyIcon name="brain" className="h-4 w-4 text-[#A1A1AA]" />
+              <span>Memory & Commands</span>
+            </span>
+            {memoriesCount > 0 ? (
+              <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-[#A1A1AA]">
+                {memoriesCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+
+        {/* Conversations List */}
+        <div className="mx-4 my-1 border-t border-white/[0.06]" />
+        <div className="px-4 pt-2 pb-1">
+          <p className="text-[11.5px] font-medium tracking-wide text-[#71717A]">
+            Recents
+          </p>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-2.5 py-1">
+          {filteredConversations.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-4 py-10 text-center">
+              <IconifyIcon name="sparkles" className="mb-2 h-5 w-5 text-[#3F3F46]" />
+              <p className="text-[12.5px] text-[#71717A]">
+                {searchQuery ? 'No matching conversations' : 'No saved chats yet'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {filteredConversations.map((conv) => {
                 const isActive = conv.id === activeConversationId;
-                const isRenaming = renamingId === conv.id;
+                const isEditing = editingId === conv.id;
+
                 return (
                   <div
                     key={conv.id}
-                    className={`flex items-center justify-between rounded-xl border px-3 py-2 transition-colors ${
-                      isActive
-                        ? 'border-white/25 bg-white/[0.08]'
-                        : 'border-white/[0.06] bg-[#16161B] hover:border-white/15'
+                    className={`group flex items-center gap-2 rounded-xl px-3 py-2.5 transition-colors ${
+                      isActive ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
                     }`}>
-                    {isRenaming ? (
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {isEditing ? (
+                      <div className="flex flex-1 items-center gap-1.5">
                         <input
-                          type="text"
-                          value={renameDraft}
-                          onChange={(e) => setRenameDraft(e.target.value)}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && editTitle.trim()) {
+                              onRename(conv.id, editTitle.trim());
+                              setEditingId(null);
+                            }
+                          }}
                           autoFocus
-                          className="min-h-8 min-w-0 flex-1 rounded-lg border border-white/20 bg-[#0D0D10] px-2 text-xs text-[#F4F4F5] outline-none"
+                          className="h-7 flex-1 rounded-lg border border-white/15 bg-[#050507] px-2 text-xs text-[#F4F4F5] outline-none"
                         />
                         <button
                           type="button"
-                          aria-label="Save thread title"
                           onClick={() => {
-                            if (renameDraft.trim()) {
-                              onRename(conv.id, renameDraft.trim());
-                            }
-                            setRenamingId(null);
+                            if (editTitle.trim()) onRename(conv.id, editTitle.trim());
+                            setEditingId(null);
                           }}
-                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F4F4F5] text-[#050507]">
-                          <Check className="h-3.5 w-3.5" strokeWidth={2} />
+                          className="inline-grid h-7 w-7 place-items-center rounded-lg bg-[#F4F4F5] text-[#050507]">
+                          <IconifyIcon name="check" className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     ) : (
@@ -497,42 +296,51 @@ export function HistorySheet({
                         <button
                           type="button"
                           onClick={() => {
+                            onHaptic?.('tick');
                             onSelect(conv.id);
                             onOpenChange(false);
                           }}
-                          className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 text-left">
-                          <MessageSquare
-                            className="h-4 w-4 shrink-0 text-[#A1A1AA]"
-                            strokeWidth={1.65}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium text-[#F4F4F5]">
-                              {conv.title}
-                            </div>
-                            <div className="tabular-nums text-[11px] text-[#71717A]">
-                              {new Date(conv.updated_at).toLocaleDateString()}
-                            </div>
-                          </div>
+                          className="min-w-0 flex-1 text-left">
+                          <p
+                            className={`truncate text-[13.5px] ${
+                              isActive
+                                ? 'font-medium text-[#F4F4F5]'
+                                : 'text-[#D4D4D8]'
+                            }`}>
+                            {conv.title}
+                          </p>
                         </button>
-                        <div className="ml-1 flex shrink-0 items-center">
-                          <button
-                            type="button"
-                            aria-label="Rename conversation"
-                            onClick={() => {
-                              setRenamingId(conv.id);
-                              setRenameDraft(conv.title);
-                            }}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-white/10 hover:text-[#F4F4F5]">
-                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.65} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Delete conversation"
-                            onClick={() => onDelete(conv.id)}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-red-500/15 hover:text-red-400">
-                            <Trash2 className="h-4 w-4" strokeWidth={1.65} />
-                          </button>
-                        </div>
+                        {isActive ? (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="Chat options"
+                                className="inline-grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[#A1A1AA] hover:bg-white/[0.08] hover:text-[#F4F4F5]">
+                                <IconifyIcon name="moreH" className="h-4 w-4" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-[150px]">
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setEditingId(conv.id);
+                                  setEditTitle(conv.title);
+                                }}>
+                                <IconifyIcon name="compose" className="h-3.5 w-3.5" />
+                                <span>Rename</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                variant="destructive"
+                                onSelect={() => {
+                                  onHaptic?.('tick');
+                                  onDelete(conv.id);
+                                }}>
+                                <IconifyIcon name="trash" className="h-3.5 w-3.5" />
+                                <span>Delete</span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : null}
                       </>
                     )}
                   </div>
@@ -540,323 +348,29 @@ export function HistorySheet({
               })}
             </div>
           )}
+        </div>
 
-          {drawerTab === 'docs' && (
-            <div className="flex flex-col gap-2.5">
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  disabled={isIndexingDocument}
-                  onClick={onAttachDocument}
-                  className="inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#16161B] px-2 text-xs font-medium text-[#F4F4F5] hover:bg-white/10 disabled:opacity-50">
-                  <Paperclip className="h-3.5 w-3.5" strokeWidth={1.65} />
-                  <span>{isIndexingDocument ? 'Wait...' : 'File'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isIndexingDocument}
-                  onClick={() => {
-                    setDocFormError(null);
-                    setDocInputMode((prev) => (prev === 'url' ? 'none' : 'url'));
-                  }}
-                  className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${
-                    docInputMode === 'url'
-                      ? 'border-white/30 bg-white/15 text-[#F4F4F5]'
-                      : 'border-white/15 bg-[#16161B] text-[#E4E4E7] hover:bg-white/10'
-                  }`}>
-                  <Globe className="h-3.5 w-3.5" strokeWidth={1.65} />
-                  <span>Web URL</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isIndexingDocument}
-                  onClick={() => {
-                    setDocFormError(null);
-                    setDocInputMode((prev) => (prev === 'note' ? 'none' : 'note'));
-                  }}
-                  className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${
-                    docInputMode === 'note'
-                      ? 'border-white/30 bg-white/15 text-[#F4F4F5]'
-                      : 'border-white/15 bg-[#16161B] text-[#E4E4E7] hover:bg-white/10'
-                  }`}>
-                  <StickyNote className="h-3.5 w-3.5" strokeWidth={1.65} />
-                  <span>Note</span>
-                </button>
-              </div>
-
-              {docInputMode === 'url' && (
-                <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
-                  <input
-                    type="url"
-                    placeholder="https://docs.example.com/guide"
-                    value={webUrlDraft}
-                    onChange={(e) => {
-                      setWebUrlDraft(e.target.value);
-                      setDocFormError(null);
-                    }}
-                    className="min-h-9 rounded-lg border border-white/10 bg-[#0D0D10] px-2.5 text-xs text-[#F4F4F5] outline-none"
-                  />
-                  {docFormError && <div className="text-[11px] text-red-400">{docFormError}</div>}
-                  <button
-                    type="button"
-                    disabled={isIndexingDocument || !webUrlDraft.trim()}
-                    onClick={async () => {
-                      setDocFormError(null);
-                      try {
-                        await onAttachWebUrl(webUrlDraft.trim());
-                        setWebUrlDraft('');
-                        setDocInputMode('none');
-                      } catch (err) {
-                        setDocFormError(
-                          err instanceof Error ? err.message : 'Unable to fetch webpage.'
-                        );
-                      }
-                    }}
-                    className="min-h-8 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
-                    {isIndexingDocument ? 'Fetching & indexing...' : 'Fetch & index page'}
-                  </button>
-                </div>
-              )}
-
-              {docInputMode === 'note' && (
-                <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#16161B] p-2.5">
-                  <input
-                    type="text"
-                    placeholder="Note title (optional)"
-                    value={noteTitleDraft}
-                    onChange={(e) => setNoteTitleDraft(e.target.value)}
-                    className="min-h-9 rounded-lg border border-white/10 bg-[#0D0D10] px-2.5 text-xs text-[#F4F4F5] outline-none"
-                  />
-                  <textarea
-                    rows={4}
-                    placeholder="Paste text, code, or private notes to index..."
-                    value={noteBodyDraft}
-                    onChange={(e) => {
-                      setNoteBodyDraft(e.target.value);
-                      setDocFormError(null);
-                    }}
-                    className="w-full resize-none rounded-lg border border-white/10 bg-[#0D0D10] p-2 text-xs text-[#F4F4F5] outline-none"
-                  />
-                  {docFormError && <div className="text-[11px] text-red-400">{docFormError}</div>}
-                  <button
-                    type="button"
-                    disabled={isIndexingDocument || !noteBodyDraft.trim()}
-                    onClick={async () => {
-                      setDocFormError(null);
-                      try {
-                        await onAttachNote(noteTitleDraft, noteBodyDraft);
-                        setNoteTitleDraft('');
-                        setNoteBodyDraft('');
-                        setDocInputMode('none');
-                      } catch (err) {
-                        setDocFormError(
-                          err instanceof Error ? err.message : 'Unable to index note.'
-                        );
-                      }
-                    }}
-                    className="min-h-8 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507] disabled:opacity-45">
-                    {isIndexingDocument ? 'Indexing...' : 'Index note into RAG'}
-                  </button>
-                </div>
-              )}
-
-              {documents.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-center text-xs text-[#71717A]">
-                  No documents indexed in this workspace yet.
-                </div>
-              ) : (
-                documents.map((doc) => {
-                  const isPinned = doc.is_pinned !== 0;
-                  const isPreviewOpen = previewDocId === doc.id;
-                  const SourceIcon =
-                    doc.source_type === 'url'
-                      ? Globe
-                      : doc.source_type === 'note'
-                        ? StickyNote
-                        : FileText;
-                  return (
-                    <div
-                      key={doc.id}
-                      className={`flex flex-col rounded-xl border bg-[#16161B] px-3 py-2.5 transition-opacity ${
-                        isPinned
-                          ? 'border-white/[0.08] opacity-100'
-                          : 'border-white/[0.04] opacity-60'
-                      }`}>
-                      <div className="flex items-center justify-between gap-1">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <SourceIcon
-                            className="h-4 w-4 shrink-0 text-[#A1A1AA]"
-                            strokeWidth={1.65}
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-[#F4F4F5]">
-                              {doc.filename}
-                            </div>
-                            <div className="tabular-nums text-[11px] text-[#71717A]">
-                              {doc.chunk_count} chunks · {doc.embedding_mode} ·{' '}
-                              {isPinned ? 'Active' : 'Paused'}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center">
-                          <button
-                            type="button"
-                            aria-label={isPinned ? 'Pause in RAG' : 'Pin in RAG'}
-                            title={isPinned ? 'Pause in RAG' : 'Include in RAG'}
-                            onClick={() => onToggleDocumentPin(doc.id, !isPinned)}
-                            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                              isPinned
-                                ? 'text-[#E4E4E7] hover:bg-white/10'
-                                : 'text-[#71717A] hover:bg-white/10 hover:text-[#F4F4F5]'
-                            }`}>
-                            {isPinned ? (
-                              <Pin className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            ) : (
-                              <PinOff className="h-3.5 w-3.5" strokeWidth={1.65} />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Preview chunks"
-                            onClick={async () => {
-                              if (isPreviewOpen) {
-                                setPreviewDocId(null);
-                                return;
-                              }
-                              setPreviewDocId(doc.id);
-                              setLoadingChunks(true);
-                              try {
-                                const rows = await onGetDocumentChunks(doc.id);
-                                setPreviewChunks(rows);
-                              } finally {
-                                setLoadingChunks(false);
-                              }
-                            }}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#71717A] hover:bg-white/10 hover:text-[#F4F4F5]">
-                            <ChevronDown
-                              className={`h-3.5 w-3.5 transition-transform ${
-                                isPreviewOpen ? 'rotate-180' : ''
-                              }`}
-                              strokeWidth={1.65}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${doc.filename}`}
-                            onClick={() => onDeleteDocument(doc.id)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#71717A] hover:bg-red-500/15 hover:text-red-400">
-                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.65} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isPreviewOpen && (
-                        <div className="mt-2 flex max-h-44 flex-col gap-1.5 overflow-y-auto border-t border-white/[0.06] pt-2">
-                          {loadingChunks ? (
-                            <div className="text-[11px] text-[#71717A]">Loading chunks...</div>
-                          ) : previewChunks.length === 0 ? (
-                            <div className="text-[11px] text-[#71717A]">No chunks stored.</div>
-                          ) : (
-                            previewChunks.map((ch) => (
-                              <div
-                                key={ch.id}
-                                className="rounded-lg border border-white/[0.05] bg-[#0D0D10] p-2 text-[11px]">
-                                <div className="tabular-nums text-[10px] text-[#71717A]">
-                                  Chunk {ch.chunk_index + 1} · {ch.content.length} chars
-                                </div>
-                                <div className="mt-0.5 line-clamp-3 text-[#A1A1AA]">
-                                  {ch.content.replace(/^\[Source:[^\]]+\]\n?/, '').trim()}
-                                </div>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
+        {/* Sticky Bottom Settings & Status Bar (Gemini/ChatGPT style) */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.06] bg-[#08080B] px-4 pt-3 pb-[max(14px,var(--safe-bottom))]">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-xs font-semibold text-[#F4F4F5]">
+              {activeWorkspace?.name?.[0]?.toUpperCase() ?? 'I'}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[13px] font-medium text-[#F4F4F5]">
+                {activeWorkspace?.name ?? 'Personal'}
+              </p>
+              <p className="truncate text-[11px] text-[#71717A]">{engineLabel}</p>
             </div>
-          )}
+          </div>
 
-          {drawerTab === 'memory' && (
-            <div className="flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => setAddingMemory((prev) => !prev)}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#16161B] text-xs font-medium text-[#F4F4F5] hover:bg-white/10">
-                <Brain className="h-3.5 w-3.5" strokeWidth={1.65} />
-                {addingMemory ? 'Cancel' : 'Add memory'}
-              </button>
-
-              {addingMemory && (
-                <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#16161B] p-3">
-                  <input
-                    type="text"
-                    placeholder="Fact to remember"
-                    value={newMemoryText}
-                    onChange={(e) => setNewMemoryText(e.target.value)}
-                    className="min-h-9 rounded-lg border border-white/10 bg-[#0D0D10] px-2.5 text-xs text-[#F4F4F5] outline-none"
-                  />
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex gap-1">
-                      {(['workspace', 'global'] as const).map((sc) => (
-                        <button
-                          key={sc}
-                          type="button"
-                          onClick={() => setMemoryScope(sc)}
-                          className={`min-h-8 rounded-lg px-2.5 text-xs capitalize ${
-                            memoryScope === sc
-                              ? 'bg-white/20 text-[#F4F4F5]'
-                              : 'bg-white/5 text-[#71717A]'
-                          }`}>
-                          {sc}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (newMemoryText.trim()) {
-                          onAddMemory(newMemoryText.trim(), memoryScope);
-                          setNewMemoryText('');
-                          setAddingMemory(false);
-                        }
-                      }}
-                      className="min-h-8 rounded-lg bg-[#F4F4F5] px-3 text-xs font-semibold text-[#050507]">
-                      Save
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {memories.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-center text-xs text-[#71717A]">
-                  No memories saved yet. Use /remember or add one above.
-                </div>
-              ) : (
-                memories.map((mem) => (
-                  <div
-                    key={mem.id}
-                    className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#16161B] px-3 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs text-[#E4E4E7]">{mem.content}</div>
-                      <div className="mt-0.5 text-[11px] capitalize text-[#71717A]">
-                        {mem.scope}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Delete memory"
-                      onClick={() => onDeleteMemory(mem.id)}
-                      className="ml-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#71717A] hover:bg-red-500/15 hover:text-red-400">
-                      <Trash2 className="h-4 w-4" strokeWidth={1.65} />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          <button
+            type="button"
+            aria-label="Open Settings"
+            onClick={() => jumpSettings('main')}
+            className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+            <IconifyIcon name="settings" className="h-[18px] w-[18px]" />
+          </button>
         </div>
       </SheetContent>
     </Sheet>

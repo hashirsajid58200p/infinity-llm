@@ -1,34 +1,42 @@
-import React from 'react';
-import {
-  ChevronDown,
-  Code2,
-  FileText,
-  ListChecks,
-  SquarePen,
-} from 'lucide-react';
-
-import { ShimmeringText } from '@/components/animate-ui/primitives/texts/shimmering';
-import type { DocumentRecord } from '@/db/database';
-import type { DomModelItem, DomPendingImage, ShellScreen } from '@/dom/bridge/types';
-import BlurText from '@/dom/components/BlurText';
+import { useMemo } from 'react';
+import { Blur } from '@/components/animate-ui/primitives/effects/blur';
 import { BrandMark } from '@/dom/components/BrandMark';
-import GradientASCII from '@/dom/components/GradientASCII';
-import PromptBar, { type PromptBarModel, type PromptBarSource } from '@/dom/components/PromptBar';
+import { IconifyIcon, type IconifyName } from '@/dom/components/icons/IconifyIcons';
+import { ModelPickerPopover } from '@/dom/components/ModelPickerPopover';
+import PromptBar, {
+  type PromptBarCommand,
+  type PromptBarSource,
+} from '@/dom/components/PromptBar';
+import type {
+  DomModelItem,
+  DomPendingImage,
+  DomSpeechRecognitionState,
+  ShellScreen,
+} from '@/dom/bridge/types';
+import type { DocumentRecord } from '@/db/database';
 import {
-  getProviderPreset,
+  PROVIDER_PRESETS,
   type ExecutionMode,
+  type ReasoningEffort,
   type RemoteProviderConfig,
+  type RemoteProviderId,
 } from '@/services/remoteProvider';
-import { SLASH_COMMAND_CATALOG } from '@/services/slashCommands';
+import type { SlashPresetRecord } from '@/services/slashCommands';
 import { QUICK_PROMPT_PRESETS } from '@/theme/infinityTokens';
 
 interface HomeCanvasProps {
   models: DomModelItem[];
   executionMode: ExecutionMode;
   remoteConfig: RemoteProviderConfig;
+  remoteConfigsByProvider?: Partial<Record<RemoteProviderId, RemoteProviderConfig>>;
   activeModelId: string | null;
   loadingModelId: string | null;
+  autoRoutingEnabled?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  ragEnabled?: boolean;
   activeWorkspaceName: string;
+  suggestedPromptsJson?: string | null;
+  slashPresets: SlashPresetRecord[];
   documents: DocumentRecord[];
   isIndexingDocument: boolean;
   isGenerating: boolean;
@@ -37,311 +45,301 @@ interface HomeCanvasProps {
   onOpenHistory: () => void;
   onNewChat: () => void;
   onNavigate: (screen: ShellScreen) => void;
+  onOpenSettingsTab?: (
+    tab: 'main' | 'providers' | 'local-models' | 'knowledge' | 'workspace' | 'memory' | 'privacy'
+  ) => void;
   onAttachDocument: () => void;
-  onPickImage: () => void;
+  onPickImage: (source?: 'library' | 'camera') => void;
   onClearPendingImage: () => void;
+  onToggleRag?: (enabled: boolean) => void;
+  onSetExecutionMode?: (mode: ExecutionMode) => void;
+  onSetAutoRoutingEnabled?: (enabled: boolean) => void;
+  onSetReasoningEffort?: (effort: ReasoningEffort) => void;
+  onSelectLocalModel?: (modelId: string) => void;
+  onSelectRemoteProvider?: (providerId: RemoteProviderId) => void;
   onDictate?: () => string | void | Promise<string | void>;
+  speechRecognition?: DomSpeechRecognitionState;
+  onStartListening?: () => void;
+  onStopListening?: () => void;
   onSelectModel?: (modelKey: string) => void;
   onSendPrompt: (text: string, selectedModelId?: string) => void;
+  onStopGeneration: () => void;
   onHaptic: (type: 'tick' | 'pulse' | 'stamp' | 'selection') => void;
 }
-
-const PRESET_ICONS = [FileText, Code2, ListChecks] as const;
 
 export function HomeCanvas({
   models,
   executionMode,
   remoteConfig,
+  remoteConfigsByProvider = {},
   activeModelId,
   loadingModelId,
+  autoRoutingEnabled = false,
+  reasoningEffort = 'medium',
+  ragEnabled = true,
   activeWorkspaceName,
+  suggestedPromptsJson,
+  slashPresets,
   documents,
   isIndexingDocument,
   isGenerating,
   pendingImage,
   reducedMotion,
   onOpenHistory,
-  onNewChat,
   onNavigate,
+  onOpenSettingsTab,
   onAttachDocument,
   onPickImage,
   onClearPendingImage,
+  onToggleRag,
+  onSetExecutionMode,
+  onSetAutoRoutingEnabled,
+  onSetReasoningEffort,
+  onSelectLocalModel,
+  onSelectRemoteProvider,
   onDictate,
+  speechRecognition,
+  onStartListening,
+  onStopListening,
   onSelectModel,
   onSendPrompt,
+  onStopGeneration,
   onHaptic,
 }: HomeCanvasProps) {
   const activeModel = models.find((m) => m.id === activeModelId) ?? null;
-  const chatModels = models.filter((m) => m.role !== 'embedding');
-  const remotePreset = getProviderPreset(remoteConfig.providerId ?? 'ollama');
+  const loadingModel = models.find((m) => m.id === loadingModelId) ?? null;
 
-  const promptModels: PromptBarModel[] =
-    executionMode === 'remote' && remoteConfig.modelName
-      ? [
-          {
-            key: `remote:${remoteConfig.modelName}`,
-            name: remoteConfig.modelName,
-            tag: remotePreset.shortName,
-          },
-          ...chatModels.map((m) => ({
-            key: m.id,
-            name: m.name.replace(' Instruct', ''),
-            tag: m.isLoaded ? 'Active' : m.isDownloaded ? 'Ready' : `${m.ramRequiredGb}G`,
-          })),
-        ]
-      : chatModels.map((m) => ({
-          key: m.id,
-          name: m.name.replace(' Instruct', ''),
-          tag: m.isLoaded ? 'Active' : m.isDownloaded ? 'Ready' : `${m.ramRequiredGb}G`,
-        }));
+  const currentProviderLabel = useMemo(() => {
+    if (autoRoutingEnabled) return 'Auto Router';
+    if (executionMode === 'remote') {
+      const preset = PROVIDER_PRESETS.find((p) => p.id === remoteConfig.providerId);
+      return remoteConfig.modelName?.trim() || preset?.shortName || 'Cloud API';
+    }
+    if (loadingModel) return `Loading ${loadingModel.name}...`;
+    if (activeModel) return activeModel.name;
+    return 'Select Model';
+  }, [autoRoutingEnabled, executionMode, remoteConfig, loadingModel, activeModel]);
 
-  const docSources: PromptBarSource[] = [
-    {
-      key: 'attach',
-      name: isIndexingDocument ? 'Indexing doc...' : 'Attach local file',
-      description: 'PDF, DOCX, XLSX, PPTX, TXT, MD',
-      attach: true,
-    },
-    ...documents.map((doc) => ({
-      key: doc.id,
-      name: doc.filename,
-      description: `${doc.chunk_count} chunks (${doc.embedding_mode})`,
-    })),
-  ];
+  const workspaceQuickPrompts = useMemo(() => {
+    if (suggestedPromptsJson) {
+      try {
+        const parsed = JSON.parse(suggestedPromptsJson) as unknown;
+        if (Array.isArray(parsed)) {
+          const valid = parsed
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .slice(0, 3);
+          if (valid.length > 0) {
+            return valid.map((prompt) => ({ label: prompt, prompt }));
+          }
+        }
+      } catch {
+        // Fallback to presets
+      }
+    }
+    return QUICK_PROMPT_PRESETS.slice(0, 3).map((p) => ({
+      label: p.title,
+      prompt: p.prompt,
+    }));
+  }, [suggestedPromptsJson]);
 
-  const activeSubLabel = loadingModelId
-    ? 'Loading...'
-    : executionMode === 'remote'
-      ? `${remotePreset.shortName} · ${remoteConfig.modelName || 'Setup'}`
-      : activeModel
-        ? activeModel.name.replace(' Instruct', '')
-        : 'Select model';
+  const promptSources = useMemo<PromptBarSource[]>(
+    () =>
+      documents.map((d) => ({
+        key: d.id,
+        name: d.filename.replace(/\s+/g, '_'),
+        description: `${d.chunk_count} chunks`,
+      })),
+    [documents]
+  );
 
-  const needsSetup =
-    executionMode === 'remote' ? !remoteConfig.modelName.trim() : !activeModel && !loadingModelId;
+  const promptCommands = useMemo<PromptBarCommand[]>(
+    () =>
+      slashPresets.map((p) => ({
+        key: p.id,
+        name: p.command,
+        description: p.description || p.prompt.slice(0, 44),
+      })),
+    [slashPresets]
+  );
+
+  const statusLine = useMemo(() => {
+    const parts: string[] = [activeWorkspaceName];
+    if (documents.length > 0) {
+      parts.push(
+        ragEnabled
+          ? `${documents.length} doc${documents.length === 1 ? '' : 's'} active`
+          : `${documents.length} docs paused`
+      );
+    } else if (executionMode === 'local') {
+      parts.push('On-device private');
+    }
+    return parts.join(' · ');
+  }, [activeWorkspaceName, documents.length, ragEnabled, executionMode]);
 
   return (
-    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#050507] text-[#F4F4F5]">
-      {!reducedMotion && (
-        <div className="pointer-events-none absolute inset-0 z-0">
-          <GradientASCII
-            colors={['#52525B', '#F4F4F5', '#D4D4D8', '#A1A1AA']}
-            shape="rise"
-            characters=" =+xX0S8#@"
-            cellSize={16}
-            density={0.82}
-            glyphOpacity={0.72}
-            gradientOpacity={0.45}
-            glow={0.18}
-            flicker={0.18}
-            softness={0.65}
-            speed={0.55}
-            dpr={1}
-            mouseInteraction={false}
-            clickEffect="none"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#050507] via-[#050507]/25 to-[#050507]/65" />
-        </div>
-      )}
+    <div className="flex h-full flex-col bg-[#050507] text-[#F4F4F5]">
+      {/* Whisper Minimal Top Bar */}
+      <header className="flex shrink-0 items-center justify-between px-4 pt-[max(12px,var(--safe-top))] pb-2">
+        <button
+          type="button"
+          onClick={() => {
+            onHaptic('tick');
+            onOpenHistory();
+          }}
+          aria-label="Open drawer"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#D4D4D8] transition-colors hover:bg-white/[0.06] active:scale-95">
+          <IconifyIcon name="menu" className="h-5 w-5" />
+        </button>
 
-      {/* Gemini-style Top Bar */}
-      <header className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-[var(--safe-top)]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            aria-label="Open workspaces and threads"
-            onClick={() => {
-              onHaptic('tick');
-              onOpenHistory();
-            }}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#E4E4E7] transition-colors hover:bg-white/[0.06]">
-            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" aria-hidden="true">
-              <path
-                d="M4 9h16M4 15h12"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onHaptic('tick');
-              onNavigate('models');
-            }}
-            className="inline-flex min-h-10 min-w-0 items-center gap-1.5 rounded-xl px-2 text-left transition-colors hover:bg-white/[0.05]">
-            <span className="text-[17px] font-medium tracking-tight text-[#F4F4F5]">
-              Infinity
-            </span>
-            <span className="truncate text-sm font-normal text-[#A1A1AA]">
-              {activeSubLabel}
-            </span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-[#A1A1AA]" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            aria-label="New chat"
-            onClick={() => {
-              onHaptic('tick');
-              onNewChat();
-            }}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#E4E4E7] transition-colors hover:bg-white/[0.06]">
-            <SquarePen className="h-[18px] w-[18px]" strokeWidth={1.65} />
-          </button>
-
-          <button
-            type="button"
-            aria-label="Providers and models"
-            onClick={() => {
-              onHaptic('tick');
-              onNavigate('models');
-            }}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/[0.06]">
-            <BrandMark size="md" className="h-8 w-8 rounded-full border-white/20" />
-          </button>
-        </div>
-      </header>
-
-      {/* Center Hero + Borderless Prompt Suggestions */}
-      <main className="relative z-10 flex flex-1 flex-col justify-between overflow-y-auto px-6 py-4">
-        <div className="my-auto flex flex-col items-center gap-4 text-center">
-          <BrandMark
-            size="md"
-            className="h-12 w-12 border-0 bg-transparent p-0"
-          />
-          <h1 className="max-w-[300px] [text-wrap:balance] text-[clamp(1.65rem,1.3rem+1.6vw,2.1rem)] font-medium leading-[1.22] tracking-tight text-[#F4F4F5]">
-            {reducedMotion ? (
-              'What would you like to explore?'
-            ) : (
-              <BlurText
-                text="What would you like to explore?"
-                animateBy="words"
-                direction="bottom"
-                delay={45}
-                stepDuration={0.35}
-                trigger="load"
-                color="#F4F4F5"
-                className="justify-center"
-              />
-            )}
-          </h1>
-          <p className="text-xs text-[#71717A]">
-            {isIndexingDocument ? (
-              <ShimmeringText
-                text="Indexing workspace document..."
-                color="#71717A"
-                shimmeringColor="#F4F4F5"
-                duration={1.2}
-              />
-            ) : (
-              <>
-                {activeWorkspaceName}
-                {documents.length > 0 ? ` · ${documents.length} docs` : ''}
-              </>
-            )}
-          </p>
-          {needsSetup && (
+        {/* Center Floating Model & Thinking Popover (Gemini / Grok clarity) */}
+        <ModelPickerPopover
+          executionMode={executionMode}
+          autoRoutingEnabled={autoRoutingEnabled}
+          reasoningEffort={reasoningEffort}
+          activeModelId={activeModelId}
+          models={models}
+          remoteConfig={remoteConfig}
+          remoteConfigsByProvider={remoteConfigsByProvider}
+          onSetExecutionMode={(mode) => onSetExecutionMode?.(mode)}
+          onSetAutoRoutingEnabled={(enabled) => onSetAutoRoutingEnabled?.(enabled)}
+          onSetReasoningEffort={(eff) => onSetReasoningEffort?.(eff)}
+          onSelectLocalModel={(id) => {
+            onSelectLocalModel?.(id);
+            onSelectModel?.(id);
+          }}
+          onSelectRemoteProvider={(id) => onSelectRemoteProvider?.(id)}
+          onOpenSettingsTab={(tab) => {
+            if (onOpenSettingsTab) onOpenSettingsTab(tab);
+            else onNavigate('models');
+          }}
+          onHaptic={(type) => onHaptic(type)}
+          trigger={
             <button
               type="button"
-              onClick={() => {
-                onHaptic('tick');
-                onNavigate('models');
-              }}
-              className="mt-1 min-h-9 rounded-full border border-white/15 bg-[#131317]/90 px-4 text-xs font-medium text-[#E4E4E7] transition-colors hover:border-white/30">
-              Connect a provider or model
+              onClick={() => onHaptic('tick')}
+              className="inline-flex max-w-[58vw] items-center gap-1.5 rounded-full bg-white/[0.05] px-3.5 py-1.5 text-[13px] font-medium text-[#F4F4F5] transition-colors hover:bg-white/[0.09] active:scale-[0.98]">
+              <span className="truncate">{currentProviderLabel}</span>
+              <IconifyIcon name="chevronDown" className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
             </button>
-          )}
+          }
+        />
+
+        <button
+          type="button"
+          onClick={() => {
+            onHaptic('tick');
+            if (onOpenSettingsTab) onOpenSettingsTab('main');
+            else onNavigate('models');
+          }}
+          aria-label="Open Settings"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5] active:scale-95">
+          <IconifyIcon name="settings" className="h-[19px] w-[19px]" />
+        </button>
+      </header>
+
+      {/* Calm Spacious Hero Void */}
+      <main className="flex flex-1 flex-col justify-between px-5 pt-6 pb-3">
+        <div className="flex flex-1 flex-col items-center justify-center">
+          <div className="relative mb-5 flex items-center justify-center">
+            <div className="pointer-events-none absolute h-20 w-20 rounded-full bg-white/[0.035] blur-2xl" />
+            <BrandMark
+              size="md"
+              className="!h-11 !w-11 !border-0 !bg-transparent"
+            />
+          </div>
+
+          <Blur
+            inView={false}
+            delay={reducedMotion ? 0 : 0.05}
+            transition={{ duration: reducedMotion ? 0 : 0.45 }}
+            initialBlur={8}>
+            <h1 className="text-center text-[27px] font-medium tracking-[-0.025em] text-[#F4F4F5]">
+              What’s on your mind?
+            </h1>
+          </Blur>
+
+          <p className="mt-2 text-center text-[13px] font-normal text-[#71717A]">
+            {statusLine}
+          </p>
+
+          {isIndexingDocument ? (
+            <p className="mt-4 text-[12px] text-[#A1A1AA]">
+              Indexing document into workspace...
+            </p>
+          ) : null}
         </div>
 
-        <div className="mx-auto flex w-full max-w-[440px] flex-col gap-1 pb-2">
-          {QUICK_PROMPT_PRESETS.map((preset, idx) => {
-            const Icon = PRESET_ICONS[idx % PRESET_ICONS.length];
+        {/* Weightless Prompt Suggestions (Gemini / ChatGPT style, anchored cleanly above composer) */}
+        <div className="mx-auto flex w-full max-w-[540px] flex-col gap-0.5 pb-1">
+          {workspaceQuickPrompts.map((preset, idx) => {
+            const iconName: IconifyName = idx === 0 ? 'file' : idx === 1 ? 'code' : 'sparkles';
             return (
               <button
-                key={preset.id}
+                key={preset.label}
                 type="button"
                 onClick={() => {
                   onHaptic('selection');
                   onSendPrompt(preset.prompt);
                 }}
-                className="flex min-h-11 w-full items-center gap-4 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.05]">
-                <Icon className="h-[18px] w-[18px] shrink-0 text-[#A1A1AA]" strokeWidth={1.65} />
-                <span className="text-[14.5px] font-normal leading-snug text-[#E4E4E7]">
-                  {preset.title}
-                </span>
+                className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left text-[13.5px] font-normal text-[#A1A1AA] transition-colors hover:bg-white/[0.04] hover:text-[#F4F4F5] active:scale-[0.99]">
+                <IconifyIcon name={iconName} className="h-4 w-4 shrink-0 text-[#71717A]" />
+                <span className="truncate">{preset.label}</span>
               </button>
             );
           })}
         </div>
       </main>
 
-      {/* Bottom Gemini Pill Switcher + Composer */}
-      <footer className="relative z-10 shrink-0 px-3.5 pb-[var(--safe-bottom)] pt-2">
-        <div className="mx-auto flex w-full max-w-[560px] flex-col items-center gap-2.5">
-          <div className="inline-flex items-center gap-1 rounded-full p-0.5">
-            <span className="inline-flex min-h-8 items-center rounded-full bg-[#1C1C22] px-4 text-xs font-medium text-[#F4F4F5]">
-              Chat
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onHaptic('pulse');
-                onNavigate('orb');
-              }}
-              className="inline-flex min-h-8 items-center rounded-full px-4 text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#F4F4F5]">
-              Focus
-            </button>
-          </div>
-
+      {/* Sleek Bottom Capsule Composer */}
+      <footer className="shrink-0 px-3.5 pt-2 pb-[max(14px,var(--safe-bottom))]">
+        <div className="mx-auto w-full max-w-[540px]">
           <PromptBar
             placeholder={
-              isIndexingDocument
-                ? 'Indexing document...'
-                : 'Ask Infinity LLM...'
+              documents.length > 0 && ragEnabled
+                ? `Ask ${activeWorkspaceName} docs or anything...`
+                : 'Ask anything...'
             }
-            models={promptModels}
-            defaultModel={
-              executionMode === 'remote' && remoteConfig.modelName
-                ? `remote:${remoteConfig.modelName}`
-                : activeModelId ?? promptModels[0]?.key ?? ''
-            }
-            sources={docSources}
-            commands={SLASH_COMMAND_CATALOG}
+            sources={promptSources}
+            commands={promptCommands}
             busy={isGenerating}
             pendingImage={pendingImage}
-            background="#131317"
-            color="#F4F4F5"
-            menuBackground="#18181D"
-            radius={26}
+            draftStorageKey="infinity-draft-home"
+            ragEnabled={ragEnabled}
+            onToggleRag={onToggleRag}
+            onOpenKnowledge={() => onOpenSettingsTab?.('knowledge')}
             onAttach={() => {
               onHaptic('tick');
               onAttachDocument();
             }}
-            onPickImage={() => {
+            onPickImage={(source) => {
               onHaptic('tick');
-              onPickImage();
+              onPickImage(source);
             }}
-            onClearImage={() => {
-              onHaptic('tick');
-              onClearPendingImage();
-            }}
+            onClearImage={onClearPendingImage}
             onDictate={onDictate}
-            onSelectModel={(modelKey) => {
-              onHaptic('selection');
-              onSelectModel?.(modelKey);
+            speechRecognition={speechRecognition}
+            onStartListening={() => {
+              onHaptic('tick');
+              onStartListening?.();
+            }}
+            onStopListening={() => {
+              onHaptic('tick');
+              onStopListening?.();
             }}
             onFocusOrb={() => {
-              onHaptic('pulse');
+              onHaptic('selection');
               onNavigate('orb');
             }}
             onSend={(text, detail) => {
-              onHaptic('pulse');
-              onSendPrompt(text, detail.model?.key);
+              onHaptic('selection');
+              const withAttachments = detail.attachments.length
+                ? `${text}\n\n[Attached: ${detail.attachments.join(', ')}]`.trim()
+                : text;
+              onSendPrompt(withAttachments, detail.model?.key);
+            }}
+            onStop={() => {
+              onHaptic('tick');
+              onStopGeneration();
             }}
           />
         </div>

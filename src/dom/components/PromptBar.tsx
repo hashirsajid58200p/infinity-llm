@@ -13,18 +13,12 @@ import React, {
   type ReactNode,
 } from 'react';
 import {
-  ArrowUp,
-  AudioLines,
-  Check,
-  ChevronDown,
-  FileText,
-  Image as ImageIcon,
-  Mic,
-  Paperclip,
-  Plus,
-  Square,
-  X,
-} from 'lucide-react';
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/animate-ui/components/radix/popover';
+import { ObsidianSwitch } from '@/components/animate-ui/components/radix/switch';
+import { IconifyIcon } from '@/dom/components/icons/IconifyIcons';
 
 export interface PromptBarSource {
   key: string;
@@ -63,10 +57,24 @@ export interface PromptBarProps {
   onStop?: () => void;
   onSelectModel?: (modelKey: string) => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
-  onPickImage?: () => void;
+  onPickImage?: (source?: 'library' | 'camera') => void;
   onClearImage?: () => void;
   onDictate?: () => string | void | Promise<string | void>;
+  speechRecognition?: {
+    isListening: boolean;
+    liveTranscript: string;
+    error: string | null;
+  };
+  onStartListening?: () => void;
+  onStopListening?: () => void;
   onFocusOrb?: () => void;
+  draftStorageKey?: string;
+  initialDraft?: string | null;
+  onDraftChange?: (draft: string) => void;
+  modelPickerSlot?: ReactNode;
+  ragEnabled?: boolean;
+  onToggleRag?: (enabled: boolean) => void;
+  onOpenKnowledge?: () => void;
   background?: string;
   color?: string;
   menuBackground?: string;
@@ -112,10 +120,20 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onPickImage,
   onClearImage,
   onDictate,
+  speechRecognition,
+  onStartListening,
+  onStopListening,
   onFocusOrb,
-  background = '#131317',
+  draftStorageKey,
+  initialDraft = null,
+  onDraftChange,
+  modelPickerSlot,
+  ragEnabled,
+  onToggleRag,
+  onOpenKnowledge,
+  background = '#0D0D10',
   color = '#F4F4F5',
-  menuBackground = '#18181D',
+  menuBackground = '#121216',
   radius = 26,
   maxRows = 5,
   className = '',
@@ -126,14 +144,52 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const latest = useRef({ onSend, onStop, onSelectModel, onAttach, onDictate });
   latest.current = { onSend, onStop, onSelectModel, onAttach, onDictate };
 
-  const [draft, setDraft] = useState('');
+  const readStoredDraft = (key?: string): string => {
+    if (!key || typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem(`infinity_draft_${key}`) ?? '';
+    } catch {
+      return '';
+    }
+  };
+
+  const writeStoredDraft = (key: string | undefined, value: string): void => {
+    if (!key || typeof window === 'undefined') return;
+    try {
+      if (value) window.localStorage.setItem(`infinity_draft_${key}`, value);
+      else window.localStorage.removeItem(`infinity_draft_${key}`);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const [draft, setDraft] = useState(
+    () => initialDraft?.trim() || readStoredDraft(draftStorageKey)
+  );
   const [attachments, setAttachments] = useState<string[]>([]);
   const [modelKey, setModelKey] = useState(defaultModel);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [active, setActive] = useState(0);
-  const [listening, setListening] = useState(false);
+  const [webListening, setWebListening] = useState(false);
+  const baseDraftBeforeSpeech = useRef('');
+  const usingNativeSpeech = Boolean(onStartListening && onStopListening);
+  const listening = usingNativeSpeech ? Boolean(speechRecognition?.isListening) : webListening;
+
+  useEffect(() => {
+    if (!usingNativeSpeech) return;
+    const transcript = speechRecognition?.liveTranscript?.trim() ?? '';
+    if (transcript) {
+      const prefix = baseDraftBeforeSpeech.current.trimEnd();
+      setDraft(prefix ? `${prefix} ${transcript}` : transcript);
+    }
+  }, [speechRecognition?.liveTranscript, usingNativeSpeech]);
+
+    useEffect(() => {
+    writeStoredDraft(draftStorageKey, draft);
+    onDraftChange?.(draft);
+  }, [draft, draftStorageKey, onDraftChange]);
 
   useEffect(() => {
     if (defaultModel) setModelKey(defaultModel);
@@ -141,8 +197,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const model = models.find((m) => m.key === modelKey) ?? models[0];
   const token = dismissed ? null : parseToken(draft);
-  const open = plusOpen ? 'at' : (token?.kind ?? (modelOpen ? 'model' : null));
-  const query = plusOpen ? '' : (token?.query ?? '');
+  const open = token?.kind ?? (modelOpen ? 'model' : null);
+  const query = token?.query ?? '';
 
   const list = useMemo<Row[]>(() => {
     if (open === 'at') {
@@ -168,13 +224,16 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!plusOpen && !modelOpen) return undefined;
+    if (!modelOpen && !token) return undefined;
     const onDown = (e: globalThis.PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) closeMenus();
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setModelOpen(false);
+        setDismissed(true);
+      }
     };
     document.addEventListener('pointerdown', onDown);
     return () => document.removeEventListener('pointerdown', onDown);
-  }, [plusOpen, modelOpen, closeMenus]);
+  }, [modelOpen, token]);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -219,30 +278,45 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const send = () => {
     if (!canSend || busy) return;
+    if (usingNativeSpeech && listening) {
+      onStopListening?.();
+    }
+    baseDraftBeforeSpeech.current = '';
     latest.current.onSend?.(draft.trim(), { attachments, model });
     setDraft('');
+    writeStoredDraft(draftStorageKey, '');
     setAttachments([]);
     setDismissed(false);
     closeMenus();
   };
 
   const toggleListen = () => {
-    if (listening) {
+    if (usingNativeSpeech) {
+      if (listening) {
+        onStopListening?.();
+      } else {
+        baseDraftBeforeSpeech.current = draft;
+        onStartListening?.();
+      }
+      focusInput();
+      return;
+    }
+    if (webListening) {
       dictation.current += 1;
-      setListening(false);
+      setWebListening(false);
       return;
     }
     const seq = ++dictation.current;
-    setListening(true);
+    setWebListening(true);
     Promise.resolve(latest.current.onDictate?.()).then(
       (text) => {
         if (seq !== dictation.current) return;
-        setListening(false);
+        setWebListening(false);
         if (text) setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text));
         focusInput();
       },
       () => {
-        if (seq === dictation.current) setListening(false);
+        if (seq === dictation.current) setWebListening(false);
       }
     );
   };
@@ -311,9 +385,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   {isValidElement(row.icon) ? (
                     row.icon
                   ) : row.attach ? (
-                    <Paperclip className="h-4 w-4" strokeWidth={1.65} />
+                    <IconifyIcon name="attach" className="h-4 w-4" />
                   ) : (
-                    <FileText className="h-4 w-4" strokeWidth={1.65} />
+                    <IconifyIcon name="file" className="h-4 w-4" />
                   )}
                 </span>
               ) : null}
@@ -329,7 +403,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                     {row.tag}
                   </span>
                   {row.key === model?.key ? (
-                    <Check className="h-4 w-4 shrink-0 text-[#F4F4F5]" strokeWidth={1.8} />
+                    <IconifyIcon name="check" className="h-4 w-4 shrink-0 text-[#F4F4F5]" />
                   ) : (
                     <span className="h-4 w-4 shrink-0" />
                   )}
@@ -346,7 +420,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       ) : null}
 
       <div
-        className="flex cursor-text flex-col gap-1.5 rounded-[var(--pb-radius)] border border-white/[0.09] bg-[var(--pb-bg)] px-3.5 py-2.5"
+        className="flex cursor-text flex-col gap-2 rounded-[var(--pb-radius)] border border-white/[0.08] bg-[var(--pb-bg)] px-3.5 pt-3 pb-2.5 shadow-[0_10px_36px_rgba(0,0,0,0.45)]"
         role="presentation"
         onPointerDown={(e) => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
@@ -371,7 +445,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   onClearImage();
                 }}
                 className="inline-grid h-6 w-6 place-items-center rounded text-[#A1A1AA] hover:bg-white/10 hover:text-[#F4F4F5]">
-                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <IconifyIcon name="close" className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -383,14 +457,14 @@ const PromptBar: React.FC<PromptBarProps> = ({
               <span
                 key={`${file}-${i}`}
                 className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-white/[0.08] pl-2 pr-1 text-xs">
-                <FileText className="h-3.5 w-3.5 text-[#A1A1AA]" strokeWidth={1.65} />
+                <IconifyIcon name="file" className="h-3.5 w-3.5 text-[#A1A1AA]" />
                 <span className="max-w-[144px] truncate">{file}</span>
                 <button
                   type="button"
                   className="inline-grid h-6 w-6 place-items-center rounded text-[#A1A1AA] transition-colors hover:bg-white/10 hover:text-[#F4F4F5]"
                   aria-label={`Remove ${file}`}
                   onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}>
-                  <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <IconifyIcon name="close" className="h-3.5 w-3.5" />
                 </button>
               </span>
             ))}
@@ -414,33 +488,139 @@ const PromptBar: React.FC<PromptBarProps> = ({
           onKeyDown={onKeyDown}
         />
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className={`inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-lg transition-colors ${
-              plusOpen
-                ? 'bg-white/[0.09] text-[#F4F4F5]'
-                : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F4F4F5]'
-            }`}
-            aria-label="Add files and sources"
-            aria-expanded={plusOpen}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setModelOpen(false);
-              setActive(0);
-              setPlusOpen((v) => !v);
-              focusInput();
-            }}>
-            <Plus className="h-4 w-4" strokeWidth={1.75} />
-          </button>
+        <div className="flex items-center gap-1.5">
+          <Popover open={plusOpen} onOpenChange={(next) => {
+            setModelOpen(false);
+            setPlusOpen(next);
+          }}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className={`inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full transition-colors ${
+                  plusOpen
+                    ? 'bg-white/[0.12] text-[#F4F4F5]'
+                    : 'bg-white/[0.05] text-[#D4D4D8] hover:bg-white/[0.09] hover:text-[#F4F4F5]'
+                }`}
+                aria-label="Add attachments and tools"
+                aria-expanded={plusOpen}
+                onMouseDown={(e) => e.preventDefault()}>
+                <IconifyIcon name="plus" className="h-4 w-4" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="start"
+              sideOffset={10}
+              className="w-[236px] rounded-[22px] border border-white/[0.09] bg-[#0D0D11]/95 p-1.5 text-[#F4F4F5] shadow-[0_24px_60px_-14px_rgba(0,0,0,0.92)] backdrop-blur-2xl">
+              <div className="space-y-0.5">
+                {onPickImage ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusOpen(false);
+                        onPickImage('camera');
+                      }}
+                      className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                      <IconifyIcon name="camera" className="h-4 w-4 text-[#A1A1AA]" />
+                      <span>Camera</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusOpen(false);
+                        onPickImage('library');
+                      }}
+                      className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                      <IconifyIcon name="image" className="h-4 w-4 text-[#A1A1AA]" />
+                      <span>Photos & Vision</span>
+                    </button>
+                  </>
+                ) : null}
 
-          {models.length > 0 && model ? (
+                {onAttach ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      Promise.resolve(onAttach()).then((files) => {
+                        if (!files) return;
+                        setAttachments((a) => [...a, ...(Array.isArray(files) ? files : [files])]);
+                      });
+                    }}
+                    className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                    <IconifyIcon name="attach" className="h-4 w-4 text-[#A1A1AA]" />
+                    <span>Attach Document</span>
+                  </button>
+                ) : null}
+
+                {sources.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setDismissed(false);
+                      setDraft((d) => (d && !d.endsWith(' ') ? `${d} @` : `${d}@`));
+                      setTimeout(focusInput, 160);
+                    }}
+                    className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                    <IconifyIcon name="at" className="h-4 w-4 text-[#A1A1AA]" />
+                    <span>Mention Source ({sources.length})</span>
+                  </button>
+                ) : onOpenKnowledge ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      onOpenKnowledge();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                    <IconifyIcon name="library" className="h-4 w-4 text-[#A1A1AA]" />
+                    <span>Knowledge Library</span>
+                  </button>
+                ) : null}
+
+                {commands.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setDismissed(false);
+                      setDraft((d) => (d && !d.endsWith(' ') ? `${d} /` : `${d}/`));
+                      setTimeout(focusInput, 160);
+                    }}
+                    className="flex w-full items-center gap-3 rounded-[14px] px-3 py-2.5 text-left text-[13px] font-medium text-[#E4E4E7] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]">
+                    <IconifyIcon name="command" className="h-4 w-4 text-[#A1A1AA]" />
+                    <span>Slash Command</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {typeof ragEnabled === 'boolean' && onToggleRag ? (
+                <div className="mt-1.5 flex items-center justify-between border-t border-white/[0.06] px-3 pt-2.5 pb-1.5">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-[12.5px] font-medium text-[#F4F4F5]">Workspace RAG</p>
+                    <p className="text-[10.5px] text-[#71717A]">Cite saved docs</p>
+                  </div>
+                  <ObsidianSwitch
+                    checked={ragEnabled}
+                    onCheckedChange={onToggleRag}
+                    aria-label="Toggle workspace RAG grounding"
+                  />
+                </div>
+              ) : null}
+            </PopoverContent>
+          </Popover>
+
+          {modelPickerSlot ? (
+            modelPickerSlot
+          ) : models.length > 0 && model ? (
             <button
               type="button"
-              className={`inline-flex h-9 min-w-0 max-w-[180px] shrink items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+              className={`inline-flex h-9 min-w-0 max-w-[180px] shrink items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
                 modelOpen
-                  ? 'bg-white/[0.09] text-[#F4F4F5]'
-                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F4F4F5]'
+                  ? 'bg-white/[0.1] text-[#F4F4F5]'
+                  : 'bg-white/[0.04] text-[#D4D4D8] hover:bg-white/[0.08] hover:text-[#F4F4F5]'
               }`}
               aria-label="Choose model"
               aria-expanded={modelOpen}
@@ -452,36 +632,25 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 focusInput();
               }}>
               <span className="truncate">{model.name}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <IconifyIcon name="chevronDown" className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
             </button>
           ) : null}
 
           <span className="flex-1" />
 
-          {onPickImage ? (
+          {onDictate || usingNativeSpeech ? (
             <button
               type="button"
-              className="inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#F4F4F5]"
-              aria-label="Attach image for vision"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={onPickImage}>
-              <ImageIcon className="h-4 w-4" strokeWidth={1.75} />
-            </button>
-          ) : null}
-
-          {onDictate ? (
-            <button
-              type="button"
-              className={`inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-lg transition-colors ${
+              className={`inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full transition-colors ${
                 listening
-                  ? 'bg-white/[0.09] text-[#F4F4F5]'
+                  ? 'bg-[#F4F4F5]/15 text-[#F4F4F5]'
                   : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F4F4F5]'
               }`}
               aria-label={listening ? 'Stop dictation' : 'Dictate'}
               aria-pressed={listening}
               onMouseDown={(e) => e.preventDefault()}
               onClick={toggleListen}>
-              <Mic className="h-4 w-4" strokeWidth={1.75} />
+              <IconifyIcon name="mic" className="h-4 w-4" />
             </button>
           ) : null}
 
@@ -496,27 +665,27 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 else send();
               }}>
               {busy ? (
-                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.75} />
+                <IconifyIcon name="stop" className="h-3.5 w-3.5" />
               ) : (
-                <ArrowUp className="h-4 w-4" strokeWidth={2} />
+                <IconifyIcon name="arrowUp" className="h-4 w-4" />
               )}
             </button>
           ) : onFocusOrb ? (
             <button
               type="button"
-              className="inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full bg-[#23232A] text-[#F4F4F5] transition-colors hover:bg-[#2E2E37] active:scale-95"
+              className="inline-grid h-9 w-9 shrink-0 touch-manipulation place-items-center rounded-full bg-white/[0.1] text-[#F4F4F5] transition-[background-color,transform] hover:bg-white/[0.16] active:scale-95"
               aria-label="Open Focus Orb"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onFocusOrb}>
-              <AudioLines className="h-4 w-4" strokeWidth={1.8} />
+              <IconifyIcon name="wave" className="h-4 w-4" />
             </button>
           ) : (
             <button
               type="button"
               disabled
-              className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[#71717A]"
+              className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/[0.07] text-[#71717A]"
               aria-label="Send">
-              <ArrowUp className="h-4 w-4" strokeWidth={2} />
+              <IconifyIcon name="arrowUp" className="h-4 w-4" />
             </button>
           )}
         </div>
